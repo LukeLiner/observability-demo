@@ -1,0 +1,43 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get ConfigMap tempo-config -n lgtm
+---
+apiVersion: v1
+data:
+  tempo.yaml: |
+    stream_over_http_enabled: true
+
+    server:
+      http_listen_port: 3200
+      log_level: warn
+
+    distributor:
+      receivers:
+        otlp:
+          protocols:
+            grpc:
+              endpoint: 0.0.0.0:4317
+            http:
+              endpoint: 0.0.0.0:4318
+
+    ingester:
+      max_block_duration: 5m
+
+    compactor:
+      compaction:
+        block_retention: 12h        # 保留 12 小时
+
+    storage:
+      trace:
+        backend: local
+        local:
+          path: /var/tempo/traces
+        wal:
+          path: /var/tempo/wal
+
+    # 说明：不配置 metrics_generator —— 它需要 Prometheus remote_write，
+    # 且是 service graph 才用到的组件。保持最小化，trace 查询不受影响。
+kind: ConfigMap
+metadata:
+  name: tempo-config
+  namespace: lgtm

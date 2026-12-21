@@ -1,0 +1,143 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get ConfigMap otel-collector-logs-config -n lgtm
+---
+apiVersion: v1
+data:
+  config.yaml: |
+    # ============================================================================
+    # otel-collector-logs-enhance —— 线上 otel-collector-logs 的「抗丢数据」增强版
+    # ============================================================================
+    # 定位：**同名资源的增强版**，不是新起一个采集器。
+    #   ConfigMap: otel-collector-logs-config
+    #   DaemonSet: otel-collector-logs
+    #   两条 DS 同时 tail 同一批 /var/log/pods 文件 → Loki 重复入库，所以复用同名资源、
+    #   原地升级。原始基线保留在 ../otel-collector-logs/ 作为回滚源（已核对该目录与
+    #   集群实际状态逐字一致，见 README §0）。
+    #
+    # 相对基线只做加法，receivers / 解析逻辑 / pipeline 结构 **零改动**：
+    #   ① extensions.file_storage + 每个 filelog 的 storage：offset 落盘，
+    #      重启不再从 start_at: end 重来（这是原先最主要的丢数据点）
+    #   ② otlphttp/loki 显式 retry_on_failure + sending_queue（队列也持久化）：
+    #      Loki 抖动时不再丢在默认 5 分钟重试上限
+    #   ③ batch.send_batch_max_size：给单批设上限，避免突发把内存顶穿
+    #   ④ memory_limiter 改用绝对值 limit_mib / spike_limit_mib：
+    #      limit_percentage 依赖 collector 探测 cgroup 内存上限，KIND(cgroup v1)
+    #      下探测失败会退化成「节点总内存」，等于没设限（实测 0 次拒绝，见 README §1）
+    #   ⑤ service.telemetry.metrics=basic + :8888：能看见 receiver_refused /
+    #      exporter_send_failed，否则丢没丢只能靠猜
+    #   ⑥ 资源上限 200m/256Mi → 500m/512Mi（在 01-daemonset.yaml 里）
+    # ============================================================================
+
+    receivers:
+      filelog/nginx:
+        include:
+          # 只收 nginx 网关这个 Pod 的容器日志（namespace_app-prefix_poduid/container/0.log）
+          - /var/log/pods/lgtm_nginx-otel-gw-*/*/*.log
+        start_at: end                     # 仅对「首次见到的文件」生效；已记录 offset 的文件按 offset 续读
+        storage: file_storage             # ① 增强：offset 持久化
+        include_file_path: true
+        include_file_name: false
+        operators:
+          # ① CRI 格式：<时间戳> <stdout|stderr> <F|P> <正文>
+          - type: container
+          # ② 从正文里把 trace 三元组抠出来
+          - type: regex_parser
+            parse_from: body
+            regex: 'trace_id=(?P<trace_id>[0-9a-f]{32})\s+span_id=(?P<span_id>[0-9a-f]{16})'
+            on_error: send                  # 抓不到就原样保留，不丢日志
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        # ④ 增强：改成绝对值。容器 limit 512Mi，硬线留 400Mi → 还剩 112Mi 给
+        #    Go 非堆内存 / GC 余量，既不 OOMKill 也不至于过早拒收。
+        limit_mib: 400
+        spike_limit_mib: 80
+
+      # 让 Loki 侧出现 service_name=nginx-gw（与现有 opencode / stock-mcp 的标签口径一致）
+      resource/nginx:
+        attributes:
+          - key: service.name
+            value: nginx-gw
+            action: upsert
+          - key: deployment.environment
+            value: local
+            action: upsert
+          - key: log.source
+            value: filelog
+            action: upsert
+
+      # biz 日志打标签：容器名 → service.name，与 Tempo 口径对齐
+      transform/biz:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - set(attributes["service.name"], attributes["container"]) where attributes["container"] != nil
+              - set(attributes["k8s.namespace.name"], "biz") where attributes["container"] != nil
+              - set(attributes["deployment.environment"], "local") where attributes["container"] != nil
+              - set(attributes["log.source"], "filelog") where attributes["container"] != nil
+      # ③ 增强：加 send_batch_max_size，单批不会无限膨胀（5k/min 时仍是 ~0.33 批/s）
+      batch:
+        send_batch_size: 256
+        send_batch_max_size: 1024
+        timeout: 3s
+
+    exporters:
+      otlphttp/loki:
+        endpoint: http://loki.lgtm.svc.cluster.local:3100/otlp
+        tls:
+          insecure: true
+        # ② 增强：Loki 抖动/重启时把数据留在队列里，而不是 5 分钟后丢弃
+        retry_on_failure:
+          enabled: true
+          initial_interval: 1s
+          max_interval: 10s
+          max_elapsed_time: 0            # 0 = 一直重试，由队列容量封顶（见下）
+        sending_queue:
+          enabled: true
+          num_consumers: 4
+          queue_size: 500                # 500 批 × 256 条 ≈ 12.8 万条 ≈ 5k/min 下 25 分钟缓冲
+          storage: file_storage          # 队列也落盘，collector 重启后继续投递
+          # ⚠️ 磁盘占用：最坏 500 批 × ~256KB ≈ 130MB/节点，落在 /var/lib/otelcol-logs-lgtm 下；
+          #    长期 Loki 不可用时会逼近这个上限，需配合节点磁盘告警（见 README §6）。
+
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+      # ① 增强：offset + 持久化队列的落盘位置
+      #    DaemonSet 里挂 hostPath /var/lib/otelcol-logs-lgtm（readOnlyRootFilesystem=true 时
+      #    容器内其余路径不可写，必须外挂）
+      file_storage:
+        directory: /var/lib/otelcol/storage
+        create_directory: true          # 必须：否则 validate/启动直接报 "directory must exist"
+        timeout: 10s
+        compaction:
+          on_start: true
+
+    service:
+      extensions: [health_check, file_storage]
+      telemetry:
+        logs:
+          level: warn
+        # ⑤ 增强：自身指标开起来，否则"有没有丢"无法观测
+        metrics:
+          level: basic
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: 0.0.0.0
+                    port: 8888
+      pipelines:
+        logs:
+          receivers: [filelog/nginx]
+          processors: [memory_limiter, resource/nginx, batch]
+          exporters: [otlphttp/loki]
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/name: otel-collector-logs
+    app.kubernetes.io/part-of: k8s-lgtm
+  name: otel-collector-logs-config
+  namespace: lgtm

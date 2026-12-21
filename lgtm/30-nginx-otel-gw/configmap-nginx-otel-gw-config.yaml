@@ -1,0 +1,168 @@
+# 来源：kubectl get ConfigMap nginx-otel-gw-config -n lgtm
+---
+apiVersion: v1
+data:
+  nginx.conf: |
+    load_module modules/ngx_otel_module.so;
+
+    worker_processes  auto;
+
+    events {
+        worker_connections  1024;
+    }
+
+    http {
+        include       /etc/nginx/mime.types;
+        default_type  application/octet-stream;
+
+        sendfile           on;
+        tcp_nopush         on;
+        keepalive_timeout  65;
+
+        # 访问日志带 trace 三元组 → Grafana 里可实现「日志 ↔ 链路」互跳
+        log_format  otel  '$remote_addr - $remote_user [$time_local] "$request" $status '
+                          'trace_id=$otel_trace_id span_id=$otel_span_id parent_id=$otel_parent_id';
+        access_log  /dev/stdout  otel;
+        error_log   /dev/stderr  warn;
+
+        # ── 必须先 service_name，再 exporter ──
+        otel_service_name  "nginx-gw";
+        otel_resource_attr "deployment.environment" "local";
+
+        otel_exporter {
+            # 集群内直连 Service DNS；ngx_otel_module 只支持 OTLP/gRPC → 4317
+            endpoint   otel-collector.lgtm.svc.cluster.local:4317;
+            interval   2s;
+            batch_size 128;
+        }
+
+        map $http_upgrade $connection_upgrade {
+            default upgrade;
+            ''      close;
+        }
+
+        upstream grafana_backend {
+            server grafana.lgtm.svc.cluster.local:3000;
+            keepalive 16;
+        }
+
+        # ── LLM mock 链路：原宿主机 nginx-llm-gw(18084) 的职责由本 nginx 接管 ──
+        #    下一跳是 biz 命名空间里的 chain-gateway（集群内 ClusterIP）
+        upstream mock_chain {
+            server chain-gateway.biz.svc.cluster.local:18081;
+            keepalive 8;
+        }
+
+        # ── demo 链路：nginx-gw → demo-java → demo-python ──
+        #    入口 /demo-java/，下一跳 biz 命名空间里的 demo-java（ClusterIP）
+        upstream demo_java {
+            server demo-java.biz.svc.cluster.local:8080;
+            keepalive 8;
+        }
+
+        server {
+            listen       80;
+            server_name  _;
+
+            location = /healthz {
+                access_log off;
+                add_header Content-Type text/plain;
+                return 200 "ok\n";
+            }
+
+            # nginx 自身指标源（stub_status 已编译进本体），供 exporter 抓取
+            # 收紧策略：只允许**同 Pod 内的 sidecar**（走回环）访问。
+            # 不要把 Pod 网段放进来 —— Prometheus 只抓 exporter 的 :9113，不直接读 stub_status。
+            location = /nginx_status {
+                stub_status;
+                access_log off;
+                allow 127.0.0.1;
+                deny  all;
+            }
+
+            # ── LLM 链路入口 ──
+            # 前缀比 location / 更长 → 优先匹配；Grafana 的 / 与 /api/ 完全不受影响。
+            # 【临时改动】不上报 nginx-gw 自身的 trace：关闭 span 生成，traceparent 原样透传给下游，
+            # 让链路由 opencode 直接连到 chain-gateway（nginx 不再作为链路中的一跳）。
+            location /v1/ {
+                otel_trace  off;
+                # otel_trace_context  propagate;   # 关闭 trace 后不再 extract/inject，上下文原样透传
+                # otel_span_name      "llm.nginx.proxy";
+                # otel_span_attr      "llm.upstream"  "mock-chain";
+                # otel_span_attr      "llm.model"     $http_x_model;
+                # otel_span_attr      "client.session" $http_x_session_id;
+
+                proxy_pass         http://mock_chain;   # 不带尾部 / → 保留原始 URI
+
+                proxy_http_version 1.1;
+                proxy_set_header   Host              $host;
+                proxy_set_header   X-Real-IP         $remote_addr;
+                proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+                proxy_set_header   X-Forwarded-Proto $scheme;
+                proxy_set_header   X-Forwarded-Host  $host;
+                proxy_set_header   X-Forwarded-Port  $server_port;
+
+                proxy_set_header   Upgrade           $http_upgrade;
+                proxy_set_header   Connection        $connection_upgrade;
+
+                proxy_read_timeout 300s;
+                proxy_send_timeout 300s;
+                proxy_buffering    off;      # SSE 流式响应必须关缓冲
+            }
+
+            # ── demo 链路入口（demo-java 作为发起方，java → python）──
+            # 前缀 /demo-java/ 比 / 更长 → 优先匹配；带尾部 / 的 proxy_pass 会去掉前缀：
+            #   /demo-java/demo/chain → demo-java 的 /demo/chain（触发 java → python）
+            location /demo-java/ {
+                otel_trace          on;
+                otel_trace_context  propagate;
+                otel_span_name      "demo.nginx.proxy.java";
+                otel_span_attr      "demo.upstream"  "demo-java";
+
+                proxy_pass         http://demo_java/;   # 带尾部 / → 去掉 /demo-java/ 前缀
+
+                proxy_http_version 1.1;
+                proxy_set_header   Host              $host;
+                proxy_set_header   X-Real-IP         $remote_addr;
+                proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+                proxy_set_header   X-Forwarded-Proto $scheme;
+                proxy_set_header   X-Forwarded-Host  $host;
+                proxy_set_header   X-Forwarded-Port  $server_port;
+
+                proxy_read_timeout 60s;
+                proxy_send_timeout 60s;
+            }
+
+            location / {
+                # Grafana UI 流量不纳入 trace 采集，避免污染 Tempo（LLM 链路见 location /v1/）
+                otel_trace  off;
+                # otel_trace_context  propagate;   # 关闭 trace 后无需传播上下文
+                # otel_span_name      "grafana.http.proxy";
+                # otel_span_attr      "upstream.service" "grafana";
+
+                proxy_pass         http://grafana_backend;
+
+                proxy_http_version 1.1;
+                proxy_set_header   Host              $host;
+                proxy_set_header   X-Real-IP         $remote_addr;
+                proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+                proxy_set_header   X-Forwarded-Proto $scheme;
+                proxy_set_header   X-Forwarded-Host  $host;
+                proxy_set_header   X-Forwarded-Port  $server_port;
+
+                proxy_set_header   Upgrade           $http_upgrade;
+                proxy_set_header   Connection        $connection_upgrade;
+
+                proxy_read_timeout 300s;
+                proxy_send_timeout 300s;
+                proxy_buffering    off;
+            }
+        }
+    }
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/name: nginx-otel-gw
+    app.kubernetes.io/part-of: k8s-observability
+  name: nginx-otel-gw-config
+  namespace: lgtm

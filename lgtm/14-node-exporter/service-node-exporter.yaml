@@ -1,0 +1,28 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get Service node-exporter -n lgtm
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: node-exporter
+  name: node-exporter
+  namespace: lgtm
+spec:
+  clusterIP: None
+  clusterIPs:
+  - None
+  internalTrafficPolicy: Cluster
+  ipFamilies:
+  - IPv4
+  ipFamilyPolicy: SingleStack
+  ports:
+  - name: metrics
+    port: 9101
+    protocol: TCP
+    targetPort: 9101
+  selector:
+    app: node-exporter
+  sessionAffinity: None
+  type: ClusterIP

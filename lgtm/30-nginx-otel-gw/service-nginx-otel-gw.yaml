@@ -1,0 +1,25 @@
+# 由 export-observability-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get Service nginx-otel-gw -n nginx-gw
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: nginx-otel-gw
+    app.kubernetes.io/part-of: k8s-observability
+  name: nginx-otel-gw
+  namespace: lgtm
+spec:
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  ports:
+  - name: http
+    nodePort: 31082
+    port: 80
+    protocol: TCP
+    targetPort: http
+  selector:
+    app: nginx-otel-gw
+  sessionAffinity: None
+  type: NodePort

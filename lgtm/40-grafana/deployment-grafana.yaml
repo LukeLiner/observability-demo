@@ -1,0 +1,105 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get Deployment grafana -n lgtm
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: lgtm
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: grafana
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+      - env:
+        - name: GF_SECURITY_ADMIN_USER
+          value: admin
+        - name: GF_SECURITY_ADMIN_PASSWORD
+          value: admin
+        - name: GF_ANALYTICS_REPORTING_ENABLED
+          value: 'false'
+        - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+          value: 'false'
+        - name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES
+          value: 'false'
+        - name: GF_NEWS_NEWS_FEED_ENABLED
+          value: 'false'
+        - name: GF_PLUGINS_PREINSTALL_DISABLED
+          value: 'true'
+        - name: GF_PLUGINS_PLUGIN_ADMIN_ENABLED
+          value: 'true'
+        - name: GF_USERS_DEFAULT_THEME
+          value: dark
+        image: grafana/grafana:11.4.0
+        imagePullPolicy: IfNotPresent
+        name: grafana
+        ports:
+        - containerPort: 3000
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /api/health
+            port: 3000
+            scheme: HTTP
+          initialDelaySeconds: 15
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: '1'
+            memory: 384Mi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /etc/grafana/grafana.ini
+          name: grafana-ini
+          subPath: grafana.ini
+        - mountPath: /etc/grafana/provisioning/datasources
+          name: datasources
+        - mountPath: /etc/grafana/provisioning/dashboards
+          name: dash-provider
+        - mountPath: /var/lib/grafana/dashboards
+          name: dashboards
+        - mountPath: /var/lib/grafana
+          name: data
+      schedulerName: default-scheduler
+      securityContext:
+        fsGroup: 472
+        runAsUser: 472
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - configMap:
+          defaultMode: 420
+          name: grafana-config
+        name: grafana-ini
+      - configMap:
+          defaultMode: 420
+          name: grafana-datasources
+        name: datasources
+      - configMap:
+          defaultMode: 420
+          name: grafana-dashboard-provider
+        name: dash-provider
+      - configMap:
+          defaultMode: 420
+          name: grafana-dashboards
+        name: dashboards
+      - name: data
+        persistentVolumeClaim:
+          claimName: grafana-data

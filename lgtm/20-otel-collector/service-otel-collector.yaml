@@ -1,0 +1,36 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get Service otel-collector -n lgtm
+#
+# 2026-11-08 调整：入口收敛为 nginx-otel-gw 单一入口，collector 只被集群内
+# 组件访问（nginx-gw 走 4317，Prometheus 走 8888/8889），故由 NodePort
+# 改为 ClusterIP，并去掉全部 nodePort 字段（31317/31318/31675/31398 随之释放）。
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: lgtm
+spec:
+  internalTrafficPolicy: Cluster
+  ports:
+  - name: otlp-grpc
+    port: 4317
+    protocol: TCP
+    targetPort: 4317
+  - name: otlp-http
+    port: 4318
+    protocol: TCP
+    targetPort: 4318
+  - name: self-metrics
+    port: 8888
+    protocol: TCP
+    targetPort: 8888
+  - name: prom-export
+    port: 8889
+    protocol: TCP
+    targetPort: 8889
+  selector:
+    app: otel-collector
+  sessionAffinity: None
+  type: ClusterIP

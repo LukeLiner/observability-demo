@@ -1,0 +1,12 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get ConfigMap grafana-config -n lgtm
+---
+apiVersion: v1
+data:
+  grafana.ini: |
+    ; smtp 已移除（lgtm 不需要邮件通知）
+kind: ConfigMap
+metadata:
+  name: grafana-config
+  namespace: lgtm

@@ -1,0 +1,20 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get Service kube-state-metrics -n lgtm
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kube-state-metrics
+  namespace: lgtm
+spec:
+  internalTrafficPolicy: Cluster
+  ports:
+  - name: metrics
+    port: 8080
+    protocol: TCP
+    targetPort: 8080
+  selector:
+    app: kube-state-metrics
+  sessionAffinity: None
+  type: ClusterIP

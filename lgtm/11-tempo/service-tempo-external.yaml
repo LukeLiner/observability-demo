@@ -1,0 +1,20 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get Service tempo-external -n lgtm
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: tempo-external
+  name: tempo-external
+  namespace: lgtm
+spec:
+  internalTrafficPolicy: Cluster
+  ports:
+  - name: http
+    port: 32350
+    protocol: TCP
+    targetPort: 32350
+  sessionAffinity: None
+  type: ClusterIP

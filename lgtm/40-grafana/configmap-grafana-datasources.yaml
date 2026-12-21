@@ -1,0 +1,57 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get ConfigMap grafana-datasources -n lgtm
+---
+apiVersion: v1
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus.lgtm.svc.cluster.local:9090
+        isDefault: true
+        jsonData:
+          timeInterval: 30s
+          exemplarTraceIdDestinations:
+            - name: trace_id
+              datasourceUid: tempo
+
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: http://loki.lgtm.svc.cluster.local:3100
+        jsonData:
+          maxLines: 500
+          derivedFields:
+            - name: TraceID
+              matcherRegex: "trace_id[\"'=: ]*([0-9a-f]{32})"
+              datasourceUid: tempo
+              url: "$${__value.raw}"
+
+      - name: Tempo
+        uid: tempo
+        type: tempo
+        access: proxy
+        url: http://tempo.lgtm.svc.cluster.local:3200
+        jsonData:
+          tracesToLogsV2:
+            datasourceUid: loki
+            spanStartTimeShift: "-5m"
+            spanEndTimeShift: "5m"
+            filterByTraceID: true
+            tags:
+              - key: service.name
+                value: service_name
+          tracesToMetrics:
+            datasourceUid: prometheus
+          lokiSearch:
+            datasourceUid: loki
+
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: lgtm

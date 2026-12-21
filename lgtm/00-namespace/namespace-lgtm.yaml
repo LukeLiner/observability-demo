@@ -1,0 +1,14 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get Namespace lgtm -n -
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/part-of: lgtm
+    kubernetes.io/metadata.name: lgtm
+  name: lgtm
+spec:
+  finalizers:
+  - kubernetes

@@ -1,0 +1,141 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get ConfigMap prometheus-config -n lgtm
+---
+apiVersion: v1
+data:
+  prometheus.yml: |-
+    global:
+      scrape_interval: 30s
+      scrape_timeout: 10s
+      evaluation_interval: 30s
+      external_labels:
+        cluster: k8s-lab
+
+    scrape_configs:
+      # 1) Prometheus 自身
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      # 2) OTel Collector 自身运行指标
+      - job_name: otel-collector-self
+        static_configs:
+          - targets:
+              - otel-collector.lgtm.svc.cluster.local:8888
+              - otel-collector.lgtm.svc.cluster.local:8889
+
+      # 3) node-exporter（DaemonSet，3 个节点各一个）
+      - job_name: node-exporter
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [lgtm]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: node-exporter
+          - source_labels: [__meta_kubernetes_pod_ip]
+            target_label: __address__
+            replacement: $1:9101
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: node
+          - action: labelmap
+            regex: __meta_kubernetes_pod_label_(.+)
+
+      # 4) kube-state-metrics（集群对象期望态）
+      - job_name: kube-state-metrics
+        static_configs:
+          - targets: ["kube-state-metrics.lgtm.svc.cluster.local:8080"]
+
+      # 5) kube-apiserver（通过 kubernetes Service 的 endpoints）
+      - job_name: kubernetes-apiservers
+        scheme: https
+        tls_config:
+          insecure_skip_verify: true
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: endpoints
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+            action: keep
+            regex: default;kubernetes;https
+
+      # 6) kubelet 指标（节点级）
+      - job_name: kubernetes-nodes-kubelet
+        scheme: https
+        tls_config:
+          insecure_skip_verify: true
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: __address__
+            replacement: kubernetes.default.svc.cluster.local:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics
+        metric_relabel_configs:
+          # 只保留有价值的，控制单节点序列数（KIND 里 kubelet 指标很杂）
+          - source_labels: [__name__]
+            regex: "(kubelet_running_.*|kubelet_node_name|kubelet_pleg_relist_.*|kubelet_pod_start_.*|kubelet_volume_stats_.*|up)"
+            action: keep
+
+      # 7) cAdvisor（容器实际资源占用）
+      - job_name: kubernetes-nodes-cadvisor
+        scheme: https
+        tls_config:
+          insecure_skip_verify: true
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: __address__
+            replacement: kubernetes.default.svc.cluster.local:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
+        metric_relabel_configs:
+          - source_labels: [__name__]
+            regex: "(container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_network_.*_bytes_total|container_fs_usage_bytes|machine_cpu_cores|up)"
+            action: keep
+
+      # 8) 带注解的业务 Pod（给以后自己的应用留口子）
+      #    在 Pod 上加注解 prometheus.io/scrape: "true" 即会被抓取
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - action: labelmap
+            regex: __meta_kubernetes_pod_label_(.+)
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            action: replace
+            target_label: pod
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: lgtm

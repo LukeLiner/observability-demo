@@ -1,0 +1,24 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get ConfigMap grafana-dashboard-provider -n lgtm
+---
+apiVersion: v1
+data:
+  provider.yaml: |
+    apiVersion: 1
+
+    providers:
+      - name: lab
+        orgId: 1
+        folder: "本地实验"
+        type: file
+        disableDeletion: false
+        allowUiUpdates: true          # 允许在界面上直接改，改完可回写到文件
+        updateIntervalSeconds: 30
+        options:
+          path: /var/lib/grafana/dashboards
+          foldersFromFilesStructure: false
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-provider
+  namespace: lgtm

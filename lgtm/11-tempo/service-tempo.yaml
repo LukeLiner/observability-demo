@@ -1,0 +1,28 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get Service tempo -n lgtm
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tempo
+  namespace: lgtm
+spec:
+  internalTrafficPolicy: Cluster
+  ports:
+  - name: http
+    port: 3200
+    protocol: TCP
+    targetPort: 3200
+  - name: otlp-grpc
+    port: 4317
+    protocol: TCP
+    targetPort: 4317
+  - name: otlp-http
+    port: 4318
+    protocol: TCP
+    targetPort: 4318
+  selector:
+    app: tempo
+  sessionAffinity: None
+  type: ClusterIP

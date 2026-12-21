@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": [
+    [
+      "@devtheops/opencode-plugin-otel",
+      {
+        "enabled": true,
+        "endpoint": "http://172.18.0.4:30417",
+        "protocol": "grpc",
+        "resourceAttributes": "user.name=lin,service.name=opencode,deployment.environment=local,host.name=k8s-lab-host",
+        "capturePromptInLogs": false,
+        "metricPrefix": "opencode.",
+        "metricsInterval": 60000,
+        "logsInterval": 5000,
+        "tracePropagationProviders": [
+          "moma"
+        ]
+      }
+    ]
+  ]
+}

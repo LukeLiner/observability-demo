@@ -1,0 +1,99 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get DaemonSet otel-collector-logs -n lgtm
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  annotations:
+    deprecated.daemonset.template.generation: '6'
+  labels:
+    app.kubernetes.io/name: otel-collector-logs
+    app.kubernetes.io/part-of: k8s-lgtm
+  name: otel-collector-logs
+  namespace: lgtm
+spec:
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: otel-collector-logs
+  template:
+    metadata:
+      annotations:
+        prometheus.io/path: /metrics
+        prometheus.io/port: '8888'
+        prometheus.io/scrape: 'true'
+      labels:
+        app: otel-collector-logs
+        app.kubernetes.io/name: otel-collector-logs
+    spec:
+      containers:
+      - args:
+        - --config=/etc/otelcol/config.yaml
+        image: otel/opentelemetry-collector-contrib:0.114.0
+        imagePullPolicy: IfNotPresent
+        name: collector
+        ports:
+        - containerPort: 8888
+          name: metrics
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /
+            port: 13133
+            scheme: HTTP
+          initialDelaySeconds: 3
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 1
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsUser: 0
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /etc/otelcol
+          name: config
+          readOnly: true
+        - mountPath: /var/log/pods
+          name: varlogpods
+          readOnly: true
+        - mountPath: /var/lib/otelcol
+          name: storage
+      schedulerName: default-scheduler
+      securityContext: {}
+      terminationGracePeriodSeconds: 30
+      tolerations:
+      - effect: NoSchedule
+        key: node-role.kubernetes.io/control-plane
+        operator: Exists
+      volumes:
+      - configMap:
+          defaultMode: 420
+          name: otel-collector-logs-config
+        name: config
+      - hostPath:
+          path: /var/log/pods
+          type: Directory
+        name: varlogpods
+      - hostPath:
+          path: /var/lib/otelcol-logs-lgtm
+          type: DirectoryOrCreate
+        name: storage
+  updateStrategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+    type: RollingUpdate

@@ -1,0 +1,75 @@
+# 由 export-lgtm-center.py 从集群实际状态导出
+# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
+# 来源：kubectl get ConfigMap loki-config -n lgtm
+---
+apiVersion: v1
+data:
+  loki.yaml: |
+    auth_enabled: false
+
+    server:
+      http_listen_port: 3100
+      grpc_listen_port: 9095
+      log_level: warn
+
+    common:
+      path_prefix: /var/loki
+      replication_factor: 1
+      storage:
+        filesystem:
+          chunks_directory: /var/loki/chunks
+          rules_directory: /var/loki/rules
+      ring:
+        instance_addr: 127.0.0.1
+        kvstore:
+          store: inmemory
+
+    schema_config:
+      configs:
+        - from: 2024-01-01
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+
+    storage_config:
+      tsdb_shipper:
+        active_index_directory: /var/loki/tsdb-index
+        cache_location: /var/loki/tsdb-cache
+
+    limits_config:
+      retention_period: 12h
+      allow_structured_metadata: true     # OTLP 日志必需
+      volume_enabled: true
+      ingestion_rate_mb: 4
+      ingestion_burst_size_mb: 8
+      max_query_series: 500
+
+    compactor:
+      working_directory: /var/loki/compactor
+      delete_request_store: filesystem
+      retention_enabled: true
+      retention_delete_delay: 1h
+      compaction_interval: 10m
+
+    ruler:
+      storage:
+        type: local
+        local:
+          directory: /var/loki/rules
+
+    analytics:
+      reporting_enabled: false
+
+    query_range:
+      results_cache:
+        cache:
+          embedded_cache:
+            enabled: true
+            max_size_mb: 64
+kind: ConfigMap
+metadata:
+  name: loki-config
+  namespace: lgtm

@@ -1,0 +1,93 @@
+# 来源：kubectl get ConfigMap otel-collector-config -n lgtm
+---
+apiVersion: v1
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+            max_recv_msg_size_mib: 8
+          http:
+            endpoint: 0.0.0.0:4318
+
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 75
+        spike_limit_percentage: 20
+      batch:
+        send_batch_size: 512
+        send_batch_max_size: 1024
+        timeout: 5s
+      # 个人测试环境：丢掉过大的属性，防止单条报文把内存打满
+      transform/trim:
+        error_mode: ignore
+        trace_statements:
+          - context: span
+            statements:
+              - truncate_all(attributes, 1024)
+        log_statements:
+          - context: log
+            statements:
+              - truncate_all(attributes, 1024)
+      # ── 补根：清空 demo-python 入口 span 的 parent_span_id ──
+      # 缺根 span（parent 指向后端不存在的外部 span）在 apm-server 这类
+      # transaction 锚定的后端里建不起树。把 demo-python 的 SERVER 入口 span
+      # 提成本地根（parent 置空）即可补根。详见 docs/报告-OTelCollector补根复现.md。
+      # 注意：多条件必须写在语句级 where 里并用 and 连接（组级 conditions 是 OR，会误伤子 span）。
+      transform/reroot:
+        error_mode: ignore
+        trace_statements:
+          - context: span
+            statements:
+              - set(span.parent_span_id, SpanID(0x0000000000000000)) where resource.attributes["service.name"] == "demo-python" and span.kind == SPAN_KIND_SERVER
+
+    exporters:
+      otlp/tempo:
+        endpoint: tempo.lgtm.svc.cluster.local:4317
+        tls:
+          insecure: true
+      otlphttp/loki:
+        endpoint: http://loki.lgtm.svc.cluster.local:3100/otlp
+        tls:
+          insecure: true
+      prometheus:
+        endpoint: 0.0.0.0:8889
+        resource_to_telemetry_conversion:
+          enabled: true
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    service:
+      extensions: [health_check]
+      telemetry:
+        logs:
+          level: warn
+        metrics:
+          level: basic
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: 0.0.0.0
+                    port: 8888
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, transform/trim, batch]
+          exporters: [otlp/tempo]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, transform/trim, batch]
+          exporters: [otlphttp/loki]
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [prometheus]
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+  namespace: lgtm
