@@ -1,0 +1,26 @@
+{
+  "name": "backend-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Mock Node.js backend with OpenTelemetry SDK",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.9.0",
+    "@opentelemetry/api-logs": "0.57.0",
+    "@opentelemetry/core": "1.30.1",
+    "@opentelemetry/auto-instrumentations-node": "0.60.0",
+    "@opentelemetry/exporter-logs-otlp-grpc": "0.57.0",
+    "@opentelemetry/exporter-metrics-otlp-grpc": "0.57.0",
+    "@opentelemetry/exporter-trace-otlp-grpc": "0.57.0",
+    "@opentelemetry/resources": "1.30.1",
+    "@opentelemetry/sdk-logs": "0.57.0",
+    "@opentelemetry/sdk-metrics": "1.30.1",
+    "@opentelemetry/sdk-node": "0.57.0",
+    "@opentelemetry/semantic-conventions": "1.30.0",
+    "express": "4.21.2",
+    "prom-client": "15.1.3"
+  }
+}

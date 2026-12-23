@@ -19,7 +19,7 @@ SKIP_OPTIONAL=0
 ONLY=()
 
 ORDER=(
-  00-namespace 00-cluster-rbac 10-loki 11-tempo 13-prometheus 14-node-exporter 15-kube-state-metrics 20-otel-collector 21-otel-collector-logs 22-otel-collector-logs-archive 40-grafana
+  00-namespace 00-cluster-rbac 10-loki 11-tempo 13-prometheus 14-node-exporter 15-kube-state-metrics 20-otel-collector 21-otel-collector-logs 22-otel-collector-logs-archive 30-nginx-otel-gw 40-grafana
 )
 OPTIONAL=(50-elastic-stack 51-clickhouse 52-opensearch)
 
