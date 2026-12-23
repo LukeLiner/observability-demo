@@ -32,8 +32,9 @@ fail() { printf '  \033[31m[FAIL]\033[0m %s\n' "$*"; }
 hdr()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 
 prom_value() {  # prom_value '<promql>' → 提取第一个 series 的值（无数据输出空）
+  # 实际响应: "value":[1798037882.063,"6"]，需同时去掉引号和右括号
   kc --get "${PROM}/api/v1/query" --data-urlencode "query=$1" \
-    | grep -o '"value":\[[^]]*\]' | head -1 | cut -d, -f2 | tr -d '"'
+    | grep -o '"value":\[[^]]*\]' | head -1 | cut -d, -f2 | tr -d '"[]'
 }
 
 echo "mock 链路观测验证：front-service → nginx-otel-gw → backend-service"
@@ -75,7 +76,11 @@ tempo_pass=0
 for tid in "${TRACE_IDS[@]}"; do
   code="$(kc -o /dev/null -w '%{http_code}' "${TEMPO}/api/traces/${tid}")"
   trace_json="$(kc "${TEMPO}/api/traces/${tid}")"
-  services="$(printf '%s' "$trace_json" | grep -o '"serviceName":"[^"]*"' | sort -u | cut -d'"' -f4 | paste -sd, -)"
+  # Tempo /api/traces/{id} 返回 OTLP JSON：service.name 在 resource attributes 里
+  # 形如 "key":"service.name","value":{"stringValue":"front-service"}
+  services="$(printf '%s' "$trace_json" \
+    | grep -o '"key":"service.name","value":{"stringValue":"[^"]*"' \
+    | sed 's/.*stringValue":"//; s/"//' | sort -u | paste -sd, -)"
   if [[ "$code" == "200" && "$services" == *front-service* && "$services" == *nginx-gw* && "$services" == *backend-service* ]]; then
     ok "trace ${tid:0:16}… → 完整三跳: ${services}"
     tempo_pass=$((tempo_pass+1))

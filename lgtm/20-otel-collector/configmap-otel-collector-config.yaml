@@ -41,6 +41,24 @@ data:
           - context: log
             statements:
               - truncate_all(attributes, 1024)
+      # ── 降噪：丢弃探针 /healthz 与 Prometheus 抓取 /metrics 产生的 span ──
+      # kubelet 探针（每 Pod 每分钟 ~9 次）和 Prometheus 抓取（每 30s 一次）
+      # 会被应用侧 HTTP 自动埋点记录成孤立根 span，对链路排查全是噪音。
+      # 仅过滤 traces，不影响这两个接口本身的功能。
+      # 注：Flask/Express 侧 span name 形如 "GET /metrics"，
+      #     Node http 层埋点只有 attributes["http.route"]，两种条件都覆盖。
+      filter/drop-noise:
+        error_mode: ignore
+        traces:
+          span:
+            - 'IsMatch(name, "GET /(metrics|healthz)")'
+            - 'attributes["http.route"] == "/metrics" or attributes["http.route"] == "/healthz"'
+            # express 埋点会给每个请求产生中间件子 span(query/expressInit 等, kind=INTERNAL,
+            # 全局中间件 http.route="/" 无法按路由区分)。父 server span 被上面规则丢弃后,
+            # 这些子 span 会变成 parent 悬空的孤儿, 在 Tempo 里形成 <root span not yet received> 的 trace。
+            # 按 express.type 属性一并丢弃(代价: 业务 trace 中 backend 失去中间件细节,
+            # server span 与跨服务链路不受影响)。
+            - 'attributes["express.type"] != nil'
       # ── 补根：清空 demo-python 入口 span 的 parent_span_id ──
       # 缺根 span（parent 指向后端不存在的外部 span）在 apm-server 这类
       # transaction 锚定的后端里建不起树。把 demo-python 的 SERVER 入口 span
@@ -102,7 +120,8 @@ data:
       pipelines:
         traces:
           receivers: [otlp]
-          processors: [memory_limiter, transform/trim, batch]
+          #processors: [memory_limiter, filter/drop-noise, transform/trim, batch]
+          processors: [memory_limiter, filter/drop-noise, transform/trim, batch]
           exporters: [otlp/tempo]
         logs:
           receivers: [otlp]
