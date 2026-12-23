@@ -13,10 +13,19 @@ data:
             endpoint: 0.0.0.0:4318
 
     processors:
+      # memory_limiter 防止内存过载
+      # 硬限制 = 75 MiB
+      # 软限制 = 75 - 20 = 55 MiB
+      # 超过软限制，Collector 开始拒绝新数据，向上游返回可重试错误。超过硬限制，会触发强制 GC。上游能否重试，决定了被拒绝的数据有没有机会恢复
+      # Collector 的内存限制与 Kubernetes 容器内存限制需要配合设置。
       memory_limiter:
         check_interval: 1s
         limit_percentage: 75
         spike_limit_percentage: 20
+      # batch 批量发送，防止频繁发送造成的网络和处理开销
+      # batch 批量发送，减少 exporter 调用次数和网络/处理开销
+      # 累计到 512 条立即发送；不足 512 条时最多等待 5s
+      # 单个 batch 最大 1024 条，超过会拆分
       batch:
         send_batch_size: 512
         send_batch_max_size: 1024
@@ -49,6 +58,22 @@ data:
         endpoint: tempo.lgtm.svc.cluster.local:4317
         tls:
           insecure: true
+        # exporter 层面实现异步缓冲与弹性发送的核心机制
+        # 设置为 2，意味着最多同时有 2 个批次正在被发送到下游，例如Tempo。如果设置为10，并发能力会增强，但会导致下游服务产生高峰写入压力。 
+        # 队列里最多存放 100 个待发送的 batch 请求。 队列的实际数据容量 ≈ queue_size × 平均每批数据量。例如，如果每批平均 512 条，队列最多缓冲约 100 × 512 = 51,200 条数据
+        sending_queue:
+          enabled: true
+          num_consumers: 2
+          queue_size: 100
+        # 导出重试截至
+        # initial_interval	第一次重试前等待多久
+        # max_interval	指数退避等待时间的上限
+        # max_elapsed_time	从首次尝试开始算，一个批次最多重试多久；超过就放弃
+        retry_on_failure:
+          enabled: true
+          initial_interval: 1s
+          max_interval: 5s
+          max_elapsed_time: 60s
       otlphttp/loki:
         endpoint: http://loki.lgtm.svc.cluster.local:3100/otlp
         tls:
