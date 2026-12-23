@@ -2,7 +2,8 @@
 
 // OTel SDK must be started before loading express so HTTP auto-instrumentation
 // can patch the modules and propagate W3C traceparent end-to-end.
-const { logs, trace, metrics } = require('@opentelemetry/api');
+const { trace, metrics } = require('@opentelemetry/api');
+const { logs } = require('@opentelemetry/api-logs');
 const { NodeSDK } = require('@opentelemetry/sdk-node');
 const { getNodeAutoInstrumentations } = require('@opentelemetry/auto-instrumentations-node');
 const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-grpc');

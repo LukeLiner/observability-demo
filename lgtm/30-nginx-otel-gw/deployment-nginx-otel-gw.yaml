@@ -30,7 +30,7 @@ spec:
         app.kubernetes.io/name: nginx-otel-gw
     spec:
       containers:
-      - image: nginx-otel:1.27.5
+      - image: docker.io/library/nginx-otel:1.27.5
         imagePullPolicy: IfNotPresent
         livenessProbe:
           failureThreshold: 3

@@ -6,7 +6,7 @@ import os
 
 import requests
 from flask import Flask, Response, jsonify
-from opentelemetry import metrics, trace
+from opentelemetry import metrics, propagate, trace
 from opentelemetry.baggage.propagation import W3CBaggagePropagator
 from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
@@ -67,7 +67,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logging.getLogger().addHandler(LoggingHandler(logger_provider=log_provider))
 
 # W3C tracecontext + baggage, matches nginx ngx_otel_module propagate
-trace.set_global_textmap(
+propagate.set_global_textmap(
     CompositePropagator([TraceContextTextMapPropagator(), W3CBaggagePropagator()])
 )
 
