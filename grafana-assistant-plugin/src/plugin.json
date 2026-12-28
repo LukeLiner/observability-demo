@@ -1,0 +1,37 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "app",
+  "name": "ZCode Grafana Assistant",
+  "id": "zicode-grafana-assistant-app",
+  "backend": true,
+  "executable": "gpx_zicode_grafana_assistant_app",
+  "info": {
+    "description": "AI assistant embedded in Grafana, powered by the ZCode agent runtime and the Grafana official MCP server. Enables natural-language observability workflows: linked log/trace/metric queries, dashboard creation and Q&A.",
+    "author": {
+      "name": "ZCode",
+      "url": "https://github.com/zicode"
+    },
+    "keywords": ["ai", "assistant", "llm", "mcp", "observability", "dashboard"],
+    "logos": {
+      "small": "img/logo.svg",
+      "large": "img/logo.svg"
+    },
+    "screenshots": [],
+    "version": "1.0.0",
+    "updated": "2026-09-22"
+  },
+  "includes": [
+    {
+      "type": "page",
+      "name": "Assistant",
+      "path": "/a/zicode-grafana-assistant-app",
+      "role": "Viewer",
+      "addToNav": true,
+      "defaultNav": true
+    }
+  ],
+  "dependencies": {
+    "grafanaVersion": "10.4.0",
+    "plugins": []
+  }
+}

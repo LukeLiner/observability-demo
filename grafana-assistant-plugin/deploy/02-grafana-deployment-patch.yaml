@@ -1,0 +1,59 @@
+# Grafana Deployment 的 strategic merge patch。
+# 按 name 合并（env/volumeMounts/volumes 按各自 merge key 合并），不会覆盖现有配置。
+#
+# 作用：
+#   1) 允许加载未签名插件 zicode-grafana-assistant-app
+#   2) 注入 PROVIDER_API_KEY 环境变量（供 provisioning ${PROVIDER_API_KEY} 引用）
+#   3) 挂载 plugin provisioning ConfigMap 到 /etc/grafana/provisioning/plugins
+#   4) 新增 mcp-grafana sidecar（SSE 模式，监听 0.0.0.0:8000）
+#
+# 应用方式：
+#   kubectl -n lgtm patch deployment grafana \
+#     --patch-file 02-grafana-deployment-patch.yaml
+spec:
+  template:
+    spec:
+      containers:
+        - name: grafana
+          env:
+            - name: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
+              value: zicode-grafana-assistant-app
+            - name: PROVIDER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-grafana-credentials
+                  key: PROVIDER_API_KEY
+          volumeMounts:
+            - name: plugin-provisioning
+              mountPath: /etc/grafana/provisioning/plugins
+        - name: mcp-grafana
+          image: grafana/mcp-grafana:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - -t
+            - sse
+            - --address
+            - 0.0.0.0:8000
+          env:
+            - name: GRAFANA_URL
+              value: http://localhost:3000
+            - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-grafana-credentials
+                  key: GRAFANA_SERVICE_ACCOUNT_TOKEN
+          ports:
+            - name: mcp-sse
+              containerPort: 8000
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: plugin-provisioning
+          configMap:
+            name: grafana-plugin-provisioning

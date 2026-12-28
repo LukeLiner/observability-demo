@@ -1,0 +1,2 @@
+# shell 脚本必须用 LF 行尾，否则 Git Bash 执行会因 \r 报语法错
+*.sh text eol=lf

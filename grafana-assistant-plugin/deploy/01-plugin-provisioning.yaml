@@ -1,0 +1,47 @@
+# Grafana app 插件 provisioning。
+# 挂载到 /etc/grafana/provisioning/plugins（见 02 清单的 volumeMount）。
+#
+# providerApiKey 使用 ${PROVIDER_API_KEY} 引用 grafana 容器内的环境变量
+# （该变量由 02 清单从 Secret 注入），避免明文 key 落入 ConfigMap。
+#
+# 说明：
+#   - zcodeCliPath 指向 PVC 上已复制的 zcode 启动脚本（wrapper 内含 musl node）。
+#   - mcpServers 中 grafana 使用 SSE 类型，zcode 通过 http://localhost:8000/sse
+#     连接同 Pod 的 mcp-grafana sidecar，因此不再依赖容器内的 uvx/Python。
+#   - 如需持久化 agent 工作目录，可取消 workspacePath 注释并配合 initContainer 创建该目录。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-plugin-provisioning
+  namespace: lgtm
+data:
+  zicode-assistant.yaml: |
+    apiVersion: 1
+    apps:
+      - type: zicode-grafana-assistant-app
+        orgId: 1
+        disabled: false
+        jsonData:
+          zcodeCliPath: /var/lib/grafana/zcode/zcode
+          mode: yolo
+          agentTimeoutSeconds: 300
+          # workspacePath: /var/lib/grafana/workspace
+          provider:
+            provider: glm
+            baseUrl: https://open.bigmodel.cn/api/paas/v4
+            model: glm-5.3-flash
+          mcpServers:
+            - name: grafana
+              type: sse
+              url: http://localhost:8000/sse
+            - name: stock
+              type: stdio
+              command: /var/lib/grafana/zcode/stock-mcp
+          # skills 示例（可通过插件配置页 UI 添加，或在此处 provisioning）：
+          # skills:
+          #   - name: dashboard-builder
+          #     description: 创建 Grafana 仪表盘的规范与步骤
+          #     instructions: |
+          #       你是仪表盘构建专家……
+        secureJsonData:
+          providerApiKey: ${PROVIDER_API_KEY}
