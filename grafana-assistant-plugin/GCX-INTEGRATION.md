@@ -19,7 +19,7 @@
 
 | 事项 | 现状 | 结论 |
 |---|---|---|
-| **Grafana 版本** | 集群里是 `grafana/grafana:11.4.0`（`lgtm/40-grafana/deployment-grafana.yaml`） | **不满足要求**。gcx 官方兼容矩阵：13+ 完整支持；12.x 多数功能可用；**低于 12 不支持，退出码为 6** |
+| **Grafana 版本** | 配置文件已改为 `grafana/grafana:13.4.0`（`lgtm/40-grafana/deployment-grafana.yaml`、`README.md`），**集群尚未实际升级** | 已确认升级。gcx 官方兼容矩阵：13+ 完整支持；12.x 多数功能可用；低于 12 不支持，退出码为 6 |
 | 自托管下的指标/日志/链路查询 | gcx 在 OSS 上需要手动配置数据源端点 | 可行，但配置方式待确认（见第 9 节） |
 | zcode 不是 gcx 已知的 agent 工具 | gcx 自动检测 Claude Code、Codex、Gemini CLI 等 | 可行，需要手动设置 `GCX_AGENT_NAME` |
 | gcx 二进制能否在 Grafana 的 Alpine 镜像里运行 | 未验证 | 需要在接入第 1 步实测 |
@@ -66,7 +66,10 @@ Grafana Pod
 
 ### 步骤 0：前置条件（阻塞项）
 
-- [ ] 确认 Grafana 版本策略：升级到 13+，或者放弃接入。
+- [x] 确认 Grafana 版本策略：升级到 13.4.0（配置文件已改，见 `lgtm/40-grafana/deployment-grafana.yaml`）。
+- [ ] 拉取 `grafana/grafana:13.4.0` 镜像并导入节点。
+- [ ] 备份 PVC `grafana-data`，执行升级，确认 Grafana 启动、原有看板和数据源正常。
+- [ ] 确认升级后插件正常加载，流式对话可用。
 - [ ] 确认 Service Account 的权限满足 gcx 要执行的操作（只读或可写）。
 
 ### 步骤 1：把 gcx 二进制放进 zcode 运行时目录
@@ -76,7 +79,7 @@ Grafana Pod
 3. 在 Alpine 环境里实测能否运行（Grafana 镜像没有 glibc）：
 
    ```sh
-   docker run --rm -v "$PWD/zcode-runtime:/rt" grafana/grafana:11.4.0 /rt/gcx --version
+   docker run --rm -v "$PWD/zcode-runtime:/rt" grafana/grafana:13.4.0 /rt/gcx --version
    ```
 
    如果报缺少共享库，需要改用静态编译版本（`CGO_ENABLED=0 go install`）。
@@ -203,7 +206,11 @@ zcode 读取的是 `$HOME/.zcode/skills`（`HOME` 已被重定向到 `/tmp/zcode
 | 风险 | 说明 | 应对 |
 |---|---|---|
 | **写入类操作无确认** | 插件当前是 `yolo` 模式，所有工具自动放行；`gcx_api` 能调用任意 API，包括删除看板、改告警 | 默认只开放只读；`method` 非 GET 或 `gcx_run` 未命中允许列表时直接拒绝；或者先完成“确认列表”改造再开放写操作 |
-| Grafana 版本不满足 | 11.4.0 下 gcx 退出码为 6 | 步骤 0 决策 |
+| Grafana 版本不满足 | 11.4.0 下 gcx 退出码为 6 | 已确认升级到 13.4.0，配置文件已改 |
+| 跨大版本升级 | 从 11.4 直接到 13.4 跳过 12，数据库迁移跨两个大版本 | 升级前备份 PVC `grafana-data`；官方建议逐个大版本升级，稳妥做法是先到 12.x 最新版再到现在这个版本 |
+| 插件在新版本下能否加载 | 插件按 Grafana 10.4 开发，未在 13 上验证；13 的默认镜像是否仍是 Alpine 也需要确认（插件的 node 运行时依赖 musl 和 `/bin/sh`） | 升级后先验证插件加载、MCP 和流式对话，再做 gcx 接入 |
+| HTTP 压缩默认开启 | 13 起 `enable_gzip` 默认为 true，可能影响插件的 SSE 流式输出 | 已在部署清单里设置 `GF_SERVER_ENABLE_GZIP=false` 保持原行为 |
+| 内存上限偏低 | 当前容器限制 384Mi，13 的实际占用未验证 | 升级后观察，不足再调 |
 | 二进制在 Alpine 上无法运行 | 与之前 node 缺 `libstdc++.so.6` 同类问题 | 步骤 1 实测，必要时静态编译 |
 | 令牌权限过大 | gcx 以 Service Account 身份执行，权限等于该账号的权限 | 新建专用最小权限 Service Account |
 | 查询类命令在 OSS 上不可用 | 需要手动配置数据源端点 | 第 9 节确认配置方式 |
@@ -236,7 +243,7 @@ zcode 读取的是 `$HOME/.zcode/skills`（`HOME` 已被重定向到 `/tmp/zcode
 
 | # | 问题 | 影响 |
 |---|---|---|
-| 1 | 是否升级 Grafana 到 13+？ | 决定接入是否继续 |
+| 1 | ~~是否升级 Grafana 到 13+？~~ 已确认：升级到 13.4.0 | 集群升级见步骤 0 |
 | 2 | gcx 用哪个版本？（建议固定版本并记录校验和） | 步骤 1 |
 | 3 | gcx 二进制的下载地址或安装包由谁提供？ | 步骤 1 |
 | 4 | 是否只开放只读操作？写入操作是否要等“确认列表”功能完成后再开放？ | 步骤 2 的工具设计 |

@@ -81,7 +81,7 @@ observability-center/
 | 22-otel-collector-logs-archive | observability | DaemonSet ×1 | 同上 | — | hostPath `/var/log/otel-archive` |
 | 30-nginx-otel-gw | nginx-gw | Deployment ×1 | `nginx-otel:1.27.5` ★自建 + `nginx-prometheus-exporter:1.4.0` | 80 (**30082**) | — |
 | 31-apisix | nginx-gw | Deployment ×1 | `apache/apisix:3.19.0` | 9080 (**30083**) 7 层 → Grafana；4317/4318 (**34317/34318**) 4 层透传 → collector（`stream_proxy` + `stream_routes`） | — |
-| 40-grafana | observability | Deployment ×1（2 容器） | `grafana/grafana:11.4.0` + `grafana/mcp-grafana:latest` | 3000 (**30300**) | 1Gi |
+| 40-grafana | observability | Deployment ×1（2 容器） | `grafana/grafana:13.4.0` + `grafana/mcp-grafana:latest` | 3000 (**30300**) | 1Gi |
 | 50-elastic-stack | observability | Deployment ×5 | `elasticsearch/kibana:8.19.6`、`logstash:8.12.2`、`elastic-agent:8.19.6` ×2 | 9200 / 5601(**30560**) / 5044 / 8200 / 8220 | 7Gi |
 | 51-clickhouse | observability | StatefulSet ×1 | `clickhouse/clickhouse-server:24.8-alpine` | 8123(**30812**)/9000(**30900**) | 2Gi |
 | 52-opensearch | observability | Deployment ×3 | `opensearch:2.14.0`、`opensearch-dashboards:2.14.0`、`data-prepper:2.14.0` | 9200/5601(**30561**)/21890 | 5Gi |

@@ -40,7 +40,12 @@ spec:
           value: 'true'
         - name: GF_USERS_DEFAULT_THEME
           value: dark
-        image: grafana/grafana:11.4.0
+        # Grafana 13 起 HTTP 压缩默认开启（11.4 默认关闭）。插件 /api/chat/stream 走
+        # Server-Sent Events，为保持升级前的流式行为这里显式关闭，验证通过后可删除。
+        - name: GF_SERVER_ENABLE_GZIP
+          value: 'false'
+        # 13.4.0：gcx 要求 Grafana 13 及以上才完整支持
+        image: grafana/grafana:13.4.0
         imagePullPolicy: IfNotPresent
         name: grafana
         ports:
