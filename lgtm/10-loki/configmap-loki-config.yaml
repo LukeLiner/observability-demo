@@ -1,7 +1,3 @@
-# 由 export-lgtm-center.py 从集群实际状态导出
-# 已去除 status / managedFields / uid / resourceVersion / creationTimestamp
-# 来源：kubectl get ConfigMap loki-config -n lgtm
----
 apiVersion: v1
 data:
   loki.yaml: |
@@ -15,32 +11,42 @@ data:
     common:
       path_prefix: /var/loki
       replication_factor: 1
-      storage:
-        filesystem:
-          chunks_directory: /var/loki/chunks
-          rules_directory: /var/loki/rules
       ring:
         instance_addr: 127.0.0.1
         kvstore:
           store: inmemory
 
+    ingester:
+      wal:
+        enabled: true
+        dir: /var/loki/wal
+        flush_on_shutdown: true
+
     schema_config:
       configs:
         - from: 2024-01-01
           store: tsdb
-          object_store: filesystem
+          object_store: s3
           schema: v13
           index:
             prefix: index_
             period: 24h
 
     storage_config:
+      aws:
+        endpoint: http://s3-hot:9000
+        region: us-east-1
+        bucketnames: loki-hot
+        access_key_id: loki-writer
+        secret_access_key: ${S3_PASSWORD}
+        s3forcepathstyle: true
+        insecure: true
       tsdb_shipper:
         active_index_directory: /var/loki/tsdb-index
         cache_location: /var/loki/tsdb-cache
 
     limits_config:
-      retention_period: 12h
+      retention_period: 720h
       allow_structured_metadata: true     # OTLP 日志必需
       volume_enabled: true
       ingestion_rate_mb: 4
@@ -49,7 +55,7 @@ data:
 
     compactor:
       working_directory: /var/loki/compactor
-      delete_request_store: filesystem
+      delete_request_store: s3
       retention_enabled: true
       retention_delete_delay: 1h
       compaction_interval: 10m

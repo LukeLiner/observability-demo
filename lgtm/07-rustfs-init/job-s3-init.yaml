@@ -1,0 +1,41 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: s3-init
+  namespace: lgtm
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: init
+          image: lgtm/rustfs:1.1.0-rc0.1.40
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "/config/init.sh"]
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+          env:
+            - name: HOT_ADMIN
+              valueFrom:
+                secretKeyRef: {name: s3-hot-admin, key: password}
+            - name: COLD_ADMIN
+              valueFrom:
+                secretKeyRef: {name: s3-cold-admin, key: password}
+            - name: TIER
+              valueFrom:
+                secretKeyRef: {name: s3-tier, key: password}
+            - name: LOKI
+              valueFrom:
+                secretKeyRef: {name: s3-loki, key: password}
+            - name: TEMPO
+              valueFrom:
+                secretKeyRef: {name: s3-tempo, key: password}
+      volumes:
+        - name: config
+          configMap:
+            name: s3-init

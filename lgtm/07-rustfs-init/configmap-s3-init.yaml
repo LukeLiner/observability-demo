@@ -1,0 +1,72 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: s3-init
+  namespace: lgtm
+data:
+  init.sh: |
+    #!/bin/sh
+    # Executed by a short-lived Job. Credentials only come from Secrets.
+    set -eu
+    export HOME=/tmp
+    hot=http://s3-hot:9000
+    cold=http://s3-cold:9000
+    rc alias set hot "$hot" root-hot "$HOT_ADMIN" --bucket-lookup path >/dev/null
+    rc alias set cold "$cold" root-cold "$COLD_ADMIN" --bucket-lookup path >/dev/null
+
+    account() {
+      endpoint=$1 user=$2 secret=$3
+      shift 3
+      resources=""
+      for b in "$@"; do
+        rc mb --ignore-existing "$endpoint/$b"
+        resources="$resources\"arn:aws:s3:::$b\",\"arn:aws:s3:::$b/*\","
+      done
+      cat > /tmp/policy.json <<EOF
+    {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+    "Action":["s3:GetBucketLocation","s3:ListBucket","s3:ListBucketMultipartUploads","s3:GetObject","s3:PutObject","s3:DeleteObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],
+    "Resource":[${resources%,}]}]}
+    EOF
+      if ! rc admin user info "$endpoint" "$user" >/dev/null 2>&1; then
+        rc admin user add "$endpoint" "$user" --secret-from-env "$secret" >/dev/null
+      fi
+      if ! rc admin policy info "$endpoint" "$user" >/dev/null 2>&1; then
+        rc admin policy create "$endpoint" "$user" /tmp/policy.json
+      fi
+      rc admin policy attach "$endpoint" "$user" --user "$user"
+    }
+
+    account cold tier-writer TIER loki-cold tempo-cold
+    account hot loki-writer LOKI loki-hot
+    account hot tempo-writer TEMPO tempo-hot
+
+    pair() {
+      name=$1 tier=$2 days=$3
+      rc bucket lifecycle tier list hot > /tmp/tiers
+      if ! grep -w "$tier" /tmp/tiers >/dev/null; then
+        rc bucket lifecycle tier add rustfs "$tier" hot --endpoint "$cold" \
+          --access-key tier-writer --secret-key "$TIER" --bucket "$name-cold" --region us-east-1
+      fi
+      rc bucket lifecycle rule list "hot/$name-hot" > /tmp/rules
+      if ! grep -w "$tier" /tmp/rules >/dev/null; then
+        rc bucket lifecycle rule add "hot/$name-hot" --transition-days "$days" --storage-class "$tier"
+      fi
+      rc bucket lifecycle tier list --json hot > /tmp/tiers.json
+      rc bucket lifecycle rule export "hot/$name-hot" > /tmp/rules.json
+      node - "$name" "$tier" "$days" "$cold" <<'NODE'
+    const [name, tier, days, endpoint] = process.argv.slice(2);
+    const destination = require('/tmp/tiers.json').tiers.find(t => t.rustfs?.name === tier)?.rustfs;
+    const {rules} = require('/tmp/rules.json');
+    if (destination?.endpoint !== endpoint || destination.bucket !== name + '-cold' ||
+        destination.accessKey !== 'tier-writer' || destination.prefix ||
+        rules.length !== 1 || rules[0].status !== 'Enabled' ||
+        rules[0].transition?.storageClass !== tier || rules[0].transition.days !== Number(days) ||
+        rules[0].expiration || rules[0].filter || rules[0].prefix) {
+      throw Error('Unexpected lifecycle or remote tier for ' + name + '-hot. Inspect before use.');
+    }
+    console.log(name + '-hot -> ' + tier + ' -> ' + destination.bucket + ' after ' + days + ' day(s)');
+    NODE
+    }
+
+    pair loki LOKICOLD 1
+    pair tempo TEMPOCOLD 1

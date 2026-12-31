@@ -2,6 +2,8 @@
 
 > [ZCode Grafana Assistant 接入与迁移手册](./grafana-assistant-plugin/INTEGRATION.md) 包含安装、GCX 超时配置、产物下载、验证与回退步骤。
 
+> [Kind LGTM 双 S3 部署与验收手册](./lgtm/s3/README.md) 适用于 `lgtm/`。用 [lgtm/deploy.sh](./lgtm/deploy.sh) 部署，Loki 和 Tempo 直接写入热 S3，RustFS 按 1 天规则转冷。Prometheus 继续使用原 PVC。
+
 从运行中的集群（K8S v1.32.0，`observability` / `nginx-gw` / `mimir` 三个命名空间）**实测导出**的完整部署配置，按服务分目录存放，可直接在新的 K8S 集群上重建同一套可观测中心。
 
 - 导出时间：2026-11-07
