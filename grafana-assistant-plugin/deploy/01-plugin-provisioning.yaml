@@ -8,7 +8,7 @@
 #   - zcodeCliPath 指向 PVC 上已复制的 zcode 启动脚本（wrapper 内含 musl node）。
 #   - mcpServers 中 grafana 使用 SSE 类型，zcode 通过 http://localhost:8000/sse
 #     连接同 Pod 的 mcp-grafana sidecar，因此不再依赖容器内的 uvx/Python。
-#   - 如需持久化 agent 工作目录，可取消 workspacePath 注释并配合 initContainer 创建该目录。
+#   - 工作目录及 output 由插件创建，随 /var/lib/grafana 的 PVC 持久化。
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -24,8 +24,18 @@ data:
         jsonData:
           zcodeCliPath: /var/lib/grafana/zcode/zcode
           mode: yolo
-          agentTimeoutSeconds: 300
-          # workspacePath: /var/lib/grafana/workspace
+          # 整轮最多 30 分钟。连续 3 分钟无模型/工具进展则提前退出。
+          agentTimeoutSeconds: 1800
+          agentIdleTimeoutSeconds: 180
+          # MCP 服务开关：
+          #   grafanaMcpEnabled  官方 Grafana MCP（mcp-grafana sidecar，SSE）总开关，缺省 true
+          #   gcxEnabled         gcx（Grafana 官方 CLI，只读）开关，缺省 false
+          # 连接信息与只读令牌（Viewer 角色 Service Account）由插件后端从
+          # secureJsonData.gcxToken 注入，不在此处填写。详见 GCX-INTEGRATION.md。
+          grafanaMcpEnabled: true
+          gcxEnabled: true
+          # gcxOrgId: "1"
+          workspacePath: /var/lib/grafana/workspace
           provider:
             provider: glm
             baseUrl: https://open.bigmodel.cn/api/paas/v4
@@ -34,9 +44,6 @@ data:
             - name: grafana
               type: sse
               url: http://localhost:8000/sse
-            - name: stock
-              type: stdio
-              command: /var/lib/grafana/zcode/stock-mcp
           # skills 示例（可通过插件配置页 UI 添加，或在此处 provisioning）：
           # skills:
           #   - name: dashboard-builder
@@ -45,3 +52,7 @@ data:
           #       你是仪表盘构建专家……
         secureJsonData:
           providerApiKey: ${PROVIDER_API_KEY}
+          # gcx 专用 Viewer 令牌：由 Grafana 在 provisioning 展开容器环境变量后，
+          # 经 DecryptedSecureJSONData 下发给插件后端。注意 Grafana 13 不会把容器
+          # 环境变量传给插件进程，所以插件侧只能从 secureJsonData 读取。
+          gcxToken: ${GCX_GRAFANA_TOKEN}

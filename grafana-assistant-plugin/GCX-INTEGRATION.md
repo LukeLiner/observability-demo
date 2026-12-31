@@ -1,6 +1,7 @@
-# gcx 接入方案（草案，待确认后实施）
+# gcx 接入方案
 
-> 状态：**草案，未实施**。文中“待确认”项全部确认后再开始改代码。
+> 状态：**已实施并通过端到端验证（2026-12-29）**。实施过程中发现并修复了 4 个环境层面的坑，
+> 见第 11 节「实施记录」。文中原始方案保留，已按实际落地情况修订。
 > 适用范围：`grafana-assistant-plugin`（zicode-grafana-assistant-app）。
 
 ---
@@ -67,10 +68,10 @@ Grafana Pod
 ### 步骤 0：前置条件（阻塞项）
 
 - [x] 确认 Grafana 版本策略：升级到 13.4.0（配置文件已改，见 `lgtm/40-grafana/deployment-grafana.yaml`）。
-- [ ] 拉取 `grafana/grafana:13.4.0` 镜像并导入节点。
-- [ ] 备份 PVC `grafana-data`，执行升级，确认 Grafana 启动、原有看板和数据源正常。
-- [ ] 确认升级后插件正常加载，流式对话可用。
-- [ ] 确认 Service Account 的权限满足 gcx 要执行的操作（只读或可写）。
+- [x] 拉取 `grafana/grafana:13.4.0` 镜像并导入节点。
+- [x] 备份 PVC `grafana-data`，执行升级，确认 Grafana 启动、原有看板和数据源正常。
+- [x] 确认升级后插件正常加载，流式对话可用（注意：升级后需补 libgcc_s.so.1，见第 11 节坑 #1）。
+- [x] 确认 Service Account 的权限满足 gcx 要执行的操作：专用只读账号 `gcx-readonly`（Viewer 角色）。
 
 ### 步骤 1：把 gcx 二进制放进 zcode 运行时目录
 
@@ -111,27 +112,33 @@ Grafana Pod
    | 字段 | 类型 | 默认值 | 说明 |
    |---|---|---|---|
    | `gcxEnabled` | bool | `false` | 总开关 |
-   | `gcxPath` | string | `/var/lib/grafana/zcode/gcx` | 二进制路径 |
-   | `gcxAllowlist` | []string | 空 | 允许的 gcx 子命令；为空表示只允许 `api` |
+   | `gcxPath` | string | `/var/lib/grafana/zcode/gcx-mcp` | gcx-mcp 包装（stdio MCP 入口） |
+   | `gcxAllowlist` | []string | 空 | 允许的 gcx 子命令；为空用包装默认列表 |
    | `gcxOrgId` | string | `1` | Grafana 组织 ID |
 
-2. `pkg/plugin/chat.go` 的 `buildCLIEnv` 在 `gcxEnabled` 时追加：
+2. 令牌通道（实施时修订）：**Grafana 13 不把容器环境变量传给插件后端进程**（实测只有
+   ~10 个受控变量，无 PATH），原来的「Secret → 容器 env → 插件 `os.Getenv`」方案拿不到令牌。
+   实际采用 Grafana 标准机制：
 
    ```text
-   GRAFANA_SERVER=http://localhost:3000
-   GRAFANA_ORG_ID=<gcxOrgId>
-   GRAFANA_TOKEN=<grafanaServiceAccountToken>
-   GCX_AGENT_NAME=<待确认的标签>
-   GCX_PATH=<gcxPath>
+   Secret GCX_GRAFANA_TOKEN
+     → 02 清单注入容器 env GCX_GRAFANA_TOKEN（仅用于 provisioning 展开占位符）
+     → 01 清单 secureJsonData.gcxToken: ${GCX_GRAFANA_TOKEN}
+     → Grafana 解密后经 gRPC DecryptedSecureJSONData 下发插件
+     → ParseSettings 合并为 gcxToken，注入 gcx MCP 服务的 GRAFANA_TOKEN
+     → zcode → gcx-mcp 子进程
    ```
 
-   令牌来自 `grafanaServiceAccountToken`（已存在于 Secret `mcp-grafana-credentials`），**不写进 provisioning**，只通过进程环境传给 zcode，再由 zcode 传给 MCP 子进程。
+3. `pkg/plugin/chat.go` 的 `buildCLIEnv` 在 `gcxEnabled` 时追加 `GRAFANA_SERVER` /
+   `GRAFANA_ORG_ID` / `GRAFANA_TOKEN` / `GCX_PATH`（进程级兜底，MCP 服务级 env 为准）。
+   另外补了 PATH（见第 11 节坑 #2）。
 
-3. `pkg/plugin/mcp/config.go` 增加 `GCXServer()`，生成 stdio 类型的 MCP 配置（`command` 指向 `/var/lib/grafana/zcode/gcx-mcp`）。
+4. `pkg/plugin/mcp/config.go` 增加 `GCXServer()`，生成 stdio 类型的 MCP 配置（`command` 指向
+   `/var/lib/grafana/zcode/gcx-mcp`）；`ParseSettings` 在 `gcxEnabled` 为真时把 gcx 追加到
+   `MCPServers` 并合并 env。
 
-4. `pkg/plugin/settings.go` 的 `ParseSettings` 在 `gcxEnabled` 为真时把 gcx 服务追加到 `MCPServers`。
-
-**涉及文件**：`pkg/plugin/settings.go`、`pkg/plugin/chat.go`、`pkg/plugin/mcp/config.go`。
+**涉及文件**：`pkg/plugin/settings.go`、`pkg/plugin/chat.go`、`pkg/plugin/mcp/config.go`、
+`deploy/01-plugin-provisioning.yaml`、`deploy/02-grafana-deployment-patch.yaml`。
 
 ### 步骤 4：更新部署清单
 
@@ -197,7 +204,7 @@ zcode 读取的是 `$HOME/.zcode/skills`（`HOME` 已被重定向到 `/tmp/zcode
 | `gcxPath` | provisioning `jsonData` | 否 |
 | `gcxOrgId` | provisioning `jsonData` | 否 |
 | `gcxAllowlist` | provisioning `jsonData` | 否 |
-| `GRAFANA_TOKEN` | Secret `mcp-grafana-credentials` → 环境变量 | 是 |
+| `GCX_GRAFANA_TOKEN` | Secret `mcp-grafana-credentials` → 02 清单容器 env → 01 清单 `secureJsonData.gcxToken` → 插件 gRPC | 是 |
 
 ---
 
@@ -210,7 +217,7 @@ zcode 读取的是 `$HOME/.zcode/skills`（`HOME` 已被重定向到 `/tmp/zcode
 | 跨大版本升级 | 从 11.4 直接到 13.4 跳过 12，数据库迁移跨两个大版本 | 升级前备份 PVC `grafana-data`；官方建议逐个大版本升级，稳妥做法是先到 12.x 最新版再到现在这个版本 |
 | 插件在新版本下能否加载 | 插件按 Grafana 10.4 开发，未在 13 上验证；13 的默认镜像是否仍是 Alpine 也需要确认（插件的 node 运行时依赖 musl 和 `/bin/sh`） | 升级后先验证插件加载、MCP 和流式对话，再做 gcx 接入 |
 | HTTP 压缩默认开启 | 13 起 `enable_gzip` 默认为 true，可能影响插件的 SSE 流式输出 | 已在部署清单里设置 `GF_SERVER_ENABLE_GZIP=false` 保持原行为 |
-| 内存上限偏低 | 当前容器限制 384Mi，13 的实际占用未验证 | 升级后观察，不足再调 |
+| 内存上限偏低 | 当前容器限制 384Mi，13 的实际占用未验证 | **已发生并修复**：384Mi 在 13.4 下 OOMKilled（插件 agent 会拉起 node），已调到 768Mi（见第 11 节坑 #4） |
 | 二进制在 Alpine 上无法运行 | 与之前 node 缺 `libstdc++.so.6` 同类问题 | 步骤 1 实测，必要时静态编译 |
 | 令牌权限过大 | gcx 以 Service Account 身份执行，权限等于该账号的权限 | 新建专用最小权限 Service Account |
 | 查询类命令在 OSS 上不可用 | 需要手动配置数据源端点 | 第 9 节确认配置方式 |
@@ -237,20 +244,18 @@ zcode 读取的是 `$HOME/.zcode/skills`（`HOME` 已被重定向到 `/tmp/zcode
 
 ---
 
-## 9. 待确认清单
+## 9. 待确认清单（已全部确认）
 
-实施前需要确认以下各项：
-
-| # | 问题 | 影响 |
+| # | 问题 | 结论 |
 |---|---|---|
-| 1 | ~~是否升级 Grafana 到 13+？~~ 已确认：升级到 13.4.0 | 集群升级见步骤 0 |
-| 2 | gcx 用哪个版本？（建议固定版本并记录校验和） | 步骤 1 |
-| 3 | gcx 二进制的下载地址或安装包由谁提供？ | 步骤 1 |
-| 4 | 是否只开放只读操作？写入操作是否要等“确认列表”功能完成后再开放？ | 步骤 2 的工具设计 |
-| 5 | `GCX_AGENT_NAME` 应填什么值？官方未列出可用标签，需要查 gcx 文档或源码 | 步骤 3 |
-| 6 | 自托管环境下指标/日志/链路查询的数据源端点如何配置？ | gcx 查询类命令是否可用 |
-| 7 | 是否需要安装 gcx 自带的 agent skills？ | 步骤 5 是否执行 |
-| 8 | 是否新建最小权限的 Service Account 给 gcx 使用？ | 步骤 3 |
+| 1 | 是否升级 Grafana 到 13+？ | 已升级到 13.4.0 |
+| 2 | gcx 用哪个版本？ | v1.12.0，SHA-256 `dd994919…eb340c`（与官方 release API digest 一致），固定在 Makefile |
+| 3 | 下载地址？ | `https://github.com/grafana/gcx/releases/download/v1.12.0/gcx_1.12.0_linux_amd64.tar.gz`，`make gcx-runtime` |
+| 4 | 是否只开放只读操作？ | 是。包装层双重防线（动词白名单 + GET-only），`gcx-readonly` Viewer 账号兜底 |
+| 5 | `GCX_AGENT_NAME`？ | 无需设置：包装层在每条 gcx 命令上追加 `--agent`，等价且可控 |
+| 6 | 数据源端点如何配置？ | 无需配置：gcx 读环境变量 `GRAFANA_SERVER/GRAFANA_ORG_ID/GRAFANA_TOKEN` 即可调 Grafana API；指标/日志/链路经 `/api/ds/query` 由 Grafana 代理到 Prometheus/Loki/Tempo |
+| 7 | 是否安装 gcx 自带 skills？ | 暂不安装，基础调用已跑通后再评估 |
+| 8 | 是否新建最小权限 Service Account？ | 已建：`gcx-readonly`（Viewer，org 1），令牌存 Secret `mcp-grafana-credentials` 的 `GCX_GRAFANA_TOKEN` 键 |
 
 ---
 
@@ -263,3 +268,70 @@ zcode 读取的是 `$HOME/.zcode/skills`（`HOME` 已被重定向到 `/tmp/zcode
 - agent 模式：自动检测 Claude Code、Codex、Gemini CLI 等；其他工具通过 `GCX_AGENT_NAME` 手动指定
 - `gcx api` 只接受路径，不接受完整 URL
 - skills：`gcx agent skills list`、`gcx agent skills install --all`
+
+---
+
+## 11. 实施记录（2026-12-29）
+
+方案按第 5 节落地，过程中发现并修复 4 个**与 gcx 无关但会阻断接入**的环境问题。前两个
+是 Grafana 13.4.0 升级引入的回归，第三个影响所有 stdio 型 MCP（含原有 stock），第四个影响
+整个插件。
+
+### 坑 #1：13.4.0 镜像不带 `libgcc_s.so.1`（升级回归）
+
+`grafana/grafana:11.4.0`（Alpine）自带 `libgcc_s.so.1`，13.4.0 不带。zcode 运行时的 musl node
+动态依赖 libstdc++ 和 libgcc，升级后 Pod 里 node 启动即报 `Error loading shared library
+libgcc_s.so.1`，**stock MCP 与整个 agent 运行时全部失效**。
+
+修复：Makefile `zcode-runtime` 目标从 Alpine v3.20 下载 `libgcc-13.2.1_git20240309-r1.apk`，
+提取 `libgcc_s.so.1` 与 `libstdc++.so.6` 一起放进 `zcode-runtime/`（wrapper 的
+`LD_LIBRARY_PATH` 已指向本目录，脚本无需改动）。
+
+### 坑 #2：Grafana 13 不给插件后端进程传环境变量（回归 + 设计陷阱）
+
+实测插件后端进程只拿到 ~10 个受控变量（`GF_VERSION`、`PLUGIN_*` 等），**没有 PATH**，更没有
+容器里注入的 `GCX_GRAFANA_TOKEN`。连锁后果：
+
+- `os.Getenv("GCX_GRAFANA_TOKEN")` 永远为空 → 令牌改走 `secureJsonData`（见步骤 3）；
+- zcode 及其 MCP 子进程没有 PATH → wrapper 里 `dirname` 报 `not found`，node 路径解析错误
+  → 修复：`buildCLIEnv` 在继承不到 PATH 时补标准 Alpine PATH；三个 wrapper 改用纯 shell
+  的 `${0%/*}` 解析目录并兜底导出 PATH，不再依赖任何外部命令。
+
+### 坑 #3：zcode 0.16.9 的 stdio MCP 分帧是「换行分隔 JSON」
+
+原 `stock-mcp.cjs`/`gcx-mcp.cjs` 用 LSP 风格 `Content-Length` 分帧，而 zcode 0.16.9 使用官方
+MCP stdio 传输（`@modelcontextprotocol/client`，按 `\n` 分帧）。子进程活着但握手永远
+"connecting"，工具一个都注册不上（SSE 型 grafana 服务不受影响）。
+
+修复：两个 .cjs 的传输层改为按首条入站字节自动识别分帧（默认换行分隔，兼容
+Content-Length），出站跟随同一模式。修复后 `mcp.startup.completed` 从
+`{connected:1, failed:2}` 变为 `{connected:3}`，工具总数 88 → 93。
+
+### 坑 #4：384Mi 内存限额在 13.4 下 OOMKilled
+
+对话触发 agent 会话（拉起 node）后 grafana 容器 OOMKilled（exit 137）CrashLoop。13.4 基础
+占用比 11.4 高。修复：`lgtm/40-grafana/deployment-grafana.yaml` 与在线 Deployment 的
+grafana 容器内存 384Mi → 768Mi（requests 128Mi → 256Mi）。
+
+### 部署注意
+
+- MSYS/Git Bash 的 `tar` 会丢可执行位：拷贝进 PVC 后必须 `chmod +x`（插件二进制丢了执行位
+  会导致 Grafana 报 `plugin not installed` 并 CrashLoop）。
+- 令牌经 `secureJsonData` 下发，`/api/config` 返回里 `GRAFANA_TOKEN` 恒为空串（脱敏），属预期。
+
+### 端到端验证结果（2026-12-29，全部通过）
+
+| 序号 | 验证项 | 结果 |
+|---|---|---|
+| 1 | gcx 二进制在 Pod 内运行 | `gcx version 1.12.0`，exit 0 |
+| 2 | `gcx api /api/health`（Pod 内直调） | `database: ok`，version 13.4.0 |
+| 3 | MCP 服务注册 | `servers = [grafana, stock, gcx]`；会话内 3 个全部 connected，93 个工具 |
+| 4 | 对话调用 `gcx_api` | `toolCalls = [mcp__gcx__gcx_api]`，返回版本 13.4.0 / database ok |
+| 5 | 对话调用 `gcx_run` | `dashboards list` 返回 3 个 provisioned dashboard |
+| 6 | 只读拒绝 | `dashboards delete` 被拒：「动词 delete 不是只读动词」，原因原样透传给用户 |
+| 7 | 原 grafana MCP | `list_datasources` 正常返回 Prometheus/Loki/Tempo |
+| 8 | 最小权限 | Viewer 令牌可读（datasources/search 200），写被 403（`dashboards:create` denied） |
+| 9 | 令牌脱敏 | `/api/config` 中 `GRAFANA_TOKEN` 为空串 |
+
+回滚方式不变：`01-plugin-provisioning.yaml` 设 `gcxEnabled: false`（或删掉 gcx 的
+`mcpServers` 条目），重启 Grafana。

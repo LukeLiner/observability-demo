@@ -10,9 +10,10 @@ import (
 
 // Session is a high-level handle over a single ZCode protocol session.
 type Session struct {
-	client    *Client
-	SessionID string
-	Mode      string
+	client     *Client
+	SessionID  string
+	Mode       string
+	OnProgress func() // called only for model, text and tool activity
 }
 
 // CreateSession issues session/create and returns a Session handle.
@@ -74,150 +75,70 @@ type ToolCall struct {
 
 // TurnResult is the aggregated outcome of a single turn.
 type TurnResult struct {
-	Response    string     `json:"response"`
-	Text        string     `json:"text"` // accumulated part.delta text (may duplicate Response)
-	ToolCalls   []ToolCall `json:"toolCalls"`
-	Error       string     `json:"error,omitempty"`
-	TurnPhase   string     `json:"turnPhase,omitempty"`
-	TokenCount  int64      `json:"tokenCount,omitempty"`
-	Duration    int64      `json:"duration,omitempty"`
+	Response   string     `json:"response"`
+	Text       string     `json:"text"` // accumulated part.delta text (may duplicate Response)
+	ToolCalls  []ToolCall `json:"toolCalls"`
+	Error      string     `json:"error,omitempty"`
+	TurnPhase  string     `json:"turnPhase,omitempty"`
+	TokenCount int64      `json:"tokenCount,omitempty"`
+	Duration   int64      `json:"duration,omitempty"`
 }
 
 // RunTurn sends the prompt and consumes "session/event" notifications until the
 // turn completes or fails. It accumulates streaming text and tool calls.
 func (s *Session) RunTurn(ctx context.Context, prompt string) (*TurnResult, error) {
-	if _, err := s.Subscribe(ctx, "desktop-continuous"); err != nil {
-		return nil, err
-	}
-	if err := s.Send(ctx, prompt); err != nil {
-		return nil, err
-	}
+	return s.RunTurnWithEvents(ctx, prompt, nil)
+}
 
+// Use one notification consumer for both JSON and SSE turns.
+func (s *Session) RunTurnWithEvents(ctx context.Context, prompt string, emit func(StreamEvent)) (*TurnResult, error) {
 	res := &TurnResult{}
-	var textBuilder strings.Builder
-	// toolNames/toolInputs remember toolCallId -> name/input so lifecycle events
-	// that omit them (started/progress/result/error, or scheduled with input
-	// already streamed via model.streaming) can be enriched.
-	toolNames := map[string]string{}
-	toolInputs := map[string]string{}
-	toolIndex := map[string]int{}
-
-	upsertTool := func(id, name, input string) int {
-		if i, ok := toolIndex[id]; ok && id != "" {
-			if name != "" {
-				res.ToolCalls[i].Name = name
+	var text strings.Builder
+	index := map[string]int{}
+	err := s.RunTurnStream(ctx, prompt, func(ev StreamEvent) {
+		switch ev.Type {
+		case "delta":
+			text.WriteString(ev.Content)
+		case "tool":
+			i, ok := index[ev.ToolCallID]
+			if !ok || ev.ToolCallID == "" {
+				i = len(res.ToolCalls)
+				index[ev.ToolCallID] = i
+				res.ToolCalls = append(res.ToolCalls, ToolCall{ID: ev.ToolCallID})
 			}
-			if input != "" {
-				res.ToolCalls[i].Input = input
+			call := &res.ToolCalls[i]
+			if ev.ToolName != "" {
+				call.Name = ev.ToolName
 			}
-			return i
+			if ev.ToolInput != "" {
+				call.Input = ev.ToolInput
+			}
+			call.Status = ev.ToolStatus
+			call.Result = ev.ToolResult
+			call.Error = ev.ToolError
+		case "done":
+			res.Response = ev.Response
+			res.Duration = ev.Duration
+			res.TokenCount = ev.TokenCount
+		case "error":
+			res.Error = ev.Error
+			res.TurnPhase = ev.TurnPhase
 		}
-		res.ToolCalls = append(res.ToolCalls, ToolCall{ID: id, Name: name, Input: input})
-		toolIndex[id] = len(res.ToolCalls) - 1
-		return len(res.ToolCalls) - 1
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return res, ctx.Err()
-		case msg, ok := <-s.client.Notifications():
-			if !ok {
-				return res, fmt.Errorf("zcode notification stream closed")
-			}
-			if msg.Method != NotificationSessionEvent {
-				continue
-			}
-			var ev SessionEvent
-			if err := json.Unmarshal(msg.Params, &ev); err != nil {
-				continue
-			}
-			if ev.SessionID != "" && ev.SessionID != s.SessionID {
-				continue
-			}
-			switch ev.Type {
-			case EventPartDelta:
-				var p PartDeltaPayload
-				if json.Unmarshal(ev.Payload, &p) == nil && p.Field == "text" {
-					textBuilder.WriteString(p.Delta)
-				}
-			case EventModelStreaming:
-				var ms ModelStreamingPayload
-				if json.Unmarshal(ev.Payload, &ms) != nil {
-					continue
-				}
-				switch ms.Kind {
-				case "text_delta":
-					textBuilder.WriteString(ms.Delta)
-				case "tool_call":
-					if ms.ToolCallID != "" {
-						if ms.ToolName != "" {
-							toolNames[ms.ToolCallID] = ms.ToolName
-						}
-						if len(ms.Input) > 0 {
-							toolInputs[ms.ToolCallID] = summarizeRaw(ms.Input)
-						}
-					}
-				}
-			case EventToolUpdated:
-				var t ToolUpdatedPayload
-				if json.Unmarshal(ev.Payload, &t) != nil {
-					continue
-				}
-				if t.ToolName != "" {
-					toolNames[t.ToolCallID] = t.ToolName
-				}
-				name := t.ToolName
-				if name == "" {
-					name = toolNames[t.ToolCallID]
-				}
-				switch t.Kind {
-				case "scheduled":
-					input := summarizeRaw(t.Input)
-					if input == "" {
-						input = toolInputs[t.ToolCallID]
-					}
-					i := upsertTool(t.ToolCallID, name, input)
-					res.ToolCalls[i].Status = "scheduled"
-				case "started":
-					i := upsertTool(t.ToolCallID, name, "")
-					res.ToolCalls[i].Status = "started"
-				case "result":
-					i := upsertTool(t.ToolCallID, name, "")
-					res.ToolCalls[i].Status = "result"
-					res.ToolCalls[i].Result = summarizeRaw(t.Result)
-				case "error":
-					i := upsertTool(t.ToolCallID, name, "")
-					res.ToolCalls[i].Status = "error"
-					res.ToolCalls[i].Error = summarizeError(t.Error)
-				}
-			case EventTurnCompleted:
-				var tc TurnCompletedPayload
-				if json.Unmarshal(ev.Payload, &tc) == nil {
-					res.Response = tc.Response
-					res.TokenCount = tc.TokenCount
-					res.Duration = tc.Duration
-				}
-				res.Text = textBuilder.String()
-				if res.Response == "" {
-					res.Response = res.Text
-				}
-				return res, nil
-			case EventTurnFailed:
-				var tf TurnFailedPayload
-				if json.Unmarshal(ev.Payload, &tf) == nil {
-					res.Error = summarizeError(tf.Error)
-					res.TurnPhase = tf.TurnPhase
-				}
-				res.Text = textBuilder.String()
-				return res, nil
-			}
+		if emit != nil {
+			emit(ev)
 		}
+	})
+	res.Text = text.String()
+	if res.Response == "" {
+		res.Response = res.Text
 	}
+	return res, err
 }
 
 // StreamEvent is a single streaming event emitted during a turn.
 type StreamEvent struct {
+	TokenCount int64  `json:"-"`
+	TurnPhase  string `json:"-"`
 	Type       string `json:"type"` // "delta" | "tool" | "done" | "error"
 	Content    string `json:"content,omitempty"`
 	ToolCallID string `json:"toolCallId,omitempty"`
@@ -267,6 +188,9 @@ func (s *Session) RunTurnStream(ctx context.Context, prompt string, emit func(St
 			}
 			if ev.SessionID != "" && ev.SessionID != s.SessionID {
 				continue
+			}
+			if s.OnProgress != nil && (ev.Type == EventPartDelta || ev.Type == EventModelStreaming || ev.Type == EventToolUpdated) {
+				s.OnProgress()
 			}
 			switch ev.Type {
 			case EventPartDelta:
@@ -335,12 +259,16 @@ func (s *Session) RunTurnStream(ctx context.Context, prompt string, emit func(St
 			case EventTurnCompleted:
 				var tc TurnCompletedPayload
 				_ = json.Unmarshal(ev.Payload, &tc)
-				emit(StreamEvent{Type: "done", Response: tc.Response, Duration: tc.Duration})
+				emit(StreamEvent{Type: "done", Response: tc.Response, Duration: tc.Duration, TokenCount: tc.TokenCount})
 				return nil
 			case EventTurnFailed:
 				var tf TurnFailedPayload
 				_ = json.Unmarshal(ev.Payload, &tf)
-				emit(StreamEvent{Type: "error", Error: summarizeError(tf.Error)})
+				message := summarizeError(tf.Error)
+				if message == "" || message == "null" {
+					message = "ZCode 任务失败，未返回错误详情"
+				}
+				emit(StreamEvent{Type: "error", Error: message, TurnPhase: tf.TurnPhase})
 				return nil
 			}
 		}
@@ -383,6 +311,10 @@ func summarizeRaw(raw json.RawMessage) string {
 func summarizeError(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
+	}
+	var msg string
+	if json.Unmarshal(raw, &msg) == nil && msg != "" {
+		return truncate(msg, 2000)
 	}
 	var e struct {
 		Type    string `json:"type"`

@@ -3,10 +3,11 @@ import { Alert, Badge, Button, Spinner, TextArea, useTheme2 } from '@grafana/ui'
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-import { getConfig, getMCPTools, sendChat, streamChat } from '../api/backend';
+import { artifactUrl, getConfig, getMCPTools, sendChat, streamChat } from '../api/backend';
 import { ChatMessage, ChatSession, HistoryMessage, MCPToolCatalog, PluginConfig } from '../types';
 
 const SUGGESTIONS = [
+  '列出当前所有 Dashboard 的标题和 UID，导出为 dashboards.csv 供下载',
   '帮我查询最近 1 小时 Prometheus 的错误率，并关联对应的日志和链路',
   '创建一个展示 CPU / 内存 / 请求延迟的面板 Dashboard',
   '分析当前告警，定位是哪个服务、哪段日志和哪条 trace 出了问题',
@@ -102,6 +103,7 @@ export const App: React.FC = () => {
     // 恢复到最近活跃的会话（updatedAt 最大），而非仅数组末尾
     return list.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a)).id;
   });
+  const [saveMarkdown, setSaveMarkdown] = useState(false);
   const [input, setInput] = useState('');
   // 每个会话独立的“发送中”状态，支持多会话并行互不影响
   const [pendingIds, setPendingIds] = useState<Record<string, boolean>>({});
@@ -255,31 +257,30 @@ export const App: React.FC = () => {
               };
               return { ...m, toolCalls: calls };
             });
-          } else if (ev.type === 'done') {
-            patchAssistant((m) => {
-              if (!m.content && ev.response) {
-                return { ...m, content: ev.response };
-              }
-              return m;
-            });
-          } else if (ev.type === 'error') {
-            patchAssistant((m) => ({ ...m, error: ev.error }));
+          } else if (ev.type === 'done' || ev.type === 'error') {
+            patchAssistant((m) => ({
+              ...m,
+              content: ev.response || m.content,
+              artifacts: ev.artifacts,
+              error: ev.error,
+            }));
           }
-        }, controller.signal);
+        }, controller.signal, saveMarkdown);
       } catch (e) {
         if (e instanceof Error && e.name === 'AbortError') {
           // 用户主动终止：保留已流式返回的内容，不报错、不回退到非流式
           return;
         }
         const msg = e instanceof Error ? e.message : String(e);
-        if (!received) {
+        if (!received && /^HTTP (404|405|501):/.test(msg)) {
           // 流式通道不可用，回退到非流式单轮
           try {
-            const res = await sendChat(prompt, undefined, undefined, history);
+            const res = await sendChat(prompt, undefined, undefined, history, saveMarkdown);
             patchAssistant((m) => ({
               ...m,
               content: res.response || m.content || '(empty response)',
               toolCalls: res.toolCalls,
+              artifacts: res.artifacts,
               error: res.error,
             }));
           } catch (e2) {
@@ -297,7 +298,7 @@ export const App: React.FC = () => {
         setPendingIds(next);
       }
     },
-    [input, activeId, messages]
+    [input, activeId, messages, saveMarkdown]
   );
 
   const stop = useCallback(() => {
@@ -517,7 +518,7 @@ export const App: React.FC = () => {
           )}
           {messages.map((m, i) => {
             // 空 assistant 气泡（尚无任何文字/工具/错误返回）不提前渲染，等有流式内容再显示
-            if (m.role === 'assistant' && !m.content && !(m.toolCalls && m.toolCalls.length > 0) && !m.error) {
+            if (m.role === 'assistant' && !m.content && !(m.toolCalls && m.toolCalls.length > 0) && !m.artifacts?.length && !m.error) {
               return null;
             }
             return (
@@ -569,6 +570,29 @@ export const App: React.FC = () => {
               ) : (
                 m.content
               )}
+              {!!m.artifacts?.length && (
+                <div style={{ marginTop: 12, borderTop: '1px solid ' + theme.colors.border.weak, paddingTop: 8 }}>
+                  <strong>产物 · output</strong>
+                  {m.artifacts.map((file) => (
+                    <div key={file.id} style={{ marginTop: 6, overflowWrap: 'anywhere' }}>
+                      {/* Keep Grafana's SPA router from handling the resource URL as a page. */}
+                      <a
+                        href={artifactUrl(file.id)}
+                        download={file.name}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(event) => event.stopPropagation()}
+                        style={{ color: theme.colors.text.link }}
+                      >
+                        下载 {file.name}
+                      </a>
+                      <span style={{ marginLeft: 8, color: theme.colors.text.secondary }}>
+                        {file.size < 1024 ? file.size + ' B' : (file.size / 1024).toFixed(1) + ' KB'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
               {m.error && (
                 <div style={{ marginTop: 8 }}>
                   <Alert title="执行失败" severity="error">
@@ -601,7 +625,7 @@ export const App: React.FC = () => {
             disabled={activePending}
           />
           {activePending ? (
-            <Button icon="stop" variant="destructive" onClick={stop}>
+            <Button icon="times" variant="destructive" onClick={stop}>
               停止
             </Button>
           ) : (
@@ -611,7 +635,13 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        <div style={styles.footer}>Enter 发送 · Shift+Enter 换行 · 通过 ZCode agent + Grafana MCP 联动日志 / 链路 / 指标</div>
+        <div style={styles.footer}>
+          <label>
+            <input type="checkbox" checked={saveMarkdown} onChange={(e) => setSaveMarkdown(e.currentTarget.checked)} />
+            {' '}保存回答为 Markdown
+          </label>
+          {' · '}也可直接要求生成 CSV、JSON 等文件 · Enter 发送 · Shift+Enter 换行
+        </div>
       </div>
     </div>
   );

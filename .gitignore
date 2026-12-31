@@ -4,3 +4,30 @@ secrets-live/
 images/
 mock-services/image/
 .git-credentials
+
+# 本机导出的 Grafana 镜像和升级前备份
+/grafana-[0-9]*.tar
+/grafana-backup-*.tar.gz
+
+# Grafana Assistant 的依赖、构建缓存、临时测试和本地输出
+/grafana-assistant-plugin/node_modules/
+/grafana-assistant-plugin/.cache/
+/grafana-assistant-plugin/tmp-test/
+/grafana-assistant-plugin/output/
+/grafana-assistant-plugin/workspace/output/
+/grafana-assistant-plugin/dist/
+/grafana-assistant-plugin/zcode-grafana-assistant-*.tar.gz
+
+# Makefile 组装的运行时副本，源脚本保留在 deploy/ 下
+/grafana-assistant-plugin/zcode-runtime/gcx
+/grafana-assistant-plugin/zcode-runtime/gcx-mcp
+/grafana-assistant-plugin/zcode-runtime/gcx-mcp.cjs
+/grafana-assistant-plugin/zcode-runtime/gcx-mcp.sh
+/grafana-assistant-plugin/zcode-runtime/libgcc_s.so.1
+
+# 接入手册中使用的本地凭据和升级前备份
+assistant.env
+/grafana-assistant-plugin/.env
+/grafana-assistant-plugin/.env.local
+/grafana-assistant-plugin/before-config.yaml
+/grafana-assistant-plugin/before-runtime.tar

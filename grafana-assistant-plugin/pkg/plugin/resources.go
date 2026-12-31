@@ -35,7 +35,8 @@ func (p *Plugin) handleConfig(sender backend.CallResourceResponseSender, setting
 	redacted.Provider.APIKey = ""
 	for i := range redacted.MCPServers {
 		for j := range redacted.MCPServers[i].Env {
-			if strings.EqualFold(redacted.MCPServers[i].Env[j].Name, "GRAFANA_SERVICE_ACCOUNT_TOKEN") {
+			// gcx's Viewer token (GRAFANA_TOKEN) must stay hidden as well.
+			if strings.Contains(strings.ToUpper(redacted.MCPServers[i].Env[j].Name), "TOKEN") {
 				redacted.MCPServers[i].Env[j].Value = ""
 			}
 		}

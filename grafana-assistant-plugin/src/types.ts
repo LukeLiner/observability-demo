@@ -10,7 +10,14 @@ export interface ToolCall {
   elapsedMs?: number;
 }
 
+export interface Artifact {
+  id: string;
+  name: string;
+  size: number;
+}
+
 export interface ChatResponse {
+  artifacts?: Artifact[];
   sessionId: string;
   response: string;
   toolCalls: ToolCall[];
@@ -19,6 +26,7 @@ export interface ChatResponse {
 }
 
 export interface ChatStreamEvent {
+  artifacts?: Artifact[];
   type: 'delta' | 'tool' | 'done' | 'error';
   content?: string;
   toolCallId?: string;
@@ -34,6 +42,7 @@ export interface ChatStreamEvent {
 }
 
 export interface ChatMessage {
+  artifacts?: Artifact[];
   role: 'user' | 'assistant';
   content: string;
   toolCalls?: ToolCall[];
@@ -62,6 +71,12 @@ export interface MCPToolCatalog {
 export interface PluginConfig {
   zcodeCliPath: string;
   workspacePath: string;
+  agentTimeoutSeconds: number;
+  agentIdleTimeoutSeconds: number;
+  gcxPath?: string;
+  gcxOrgId?: string;
+  gcxAllowlist?: string[];
+  zcodeArgs?: string[];
   mode: string;
   model: string;
   provider: {
@@ -69,6 +84,10 @@ export interface PluginConfig {
     baseUrl: string;
     model: string;
   };
+  /** 官方 Grafana MCP（SSE sidecar）开关，缺省 true */
+  grafanaMcpEnabled?: boolean;
+  /** gcx 只读 MCP 开关，缺省 false */
+  gcxEnabled?: boolean;
   mcpServers: Array<{
     name: string;
     type?: string;

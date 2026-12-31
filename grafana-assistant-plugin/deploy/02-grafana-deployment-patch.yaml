@@ -16,6 +16,8 @@ spec:
       containers:
         - name: grafana
           env:
+            - name: GF_SERVER_ENABLE_GZIP
+              value: "false"
             - name: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
               value: zicode-grafana-assistant-app
             - name: PROVIDER_API_KEY
@@ -23,6 +25,15 @@ spec:
                 secretKeyRef:
                   name: mcp-grafana-credentials
                   key: PROVIDER_API_KEY
+            # gcx 专用的只读 Grafana Service Account（Viewer 角色）令牌。
+            # 仅用于 provisioning 里 ${GCX_GRAFANA_TOKEN} 的展开（secureJsonData.gcxToken）；
+            # Grafana 13 不把容器环境变量传给插件后端进程，插件经 gRPC 拿到解密值后
+            # 再注入 gcx 子进程的 GRAFANA_TOKEN。见 GCX-INTEGRATION.md 步骤 3。
+            - name: GCX_GRAFANA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-grafana-credentials
+                  key: GCX_GRAFANA_TOKEN
           volumeMounts:
             - name: plugin-provisioning
               mountPath: /etc/grafana/provisioning/plugins

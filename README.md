@@ -1,5 +1,7 @@
 # 可观测中心部署清单（GLTM + Collector）
 
+> [ZCode Grafana Assistant 接入与迁移手册](./grafana-assistant-plugin/INTEGRATION.md) 包含安装、GCX 超时配置、产物下载、验证与回退步骤。
+
 从运行中的集群（K8S v1.32.0，`observability` / `nginx-gw` / `mimir` 三个命名空间）**实测导出**的完整部署配置，按服务分目录存放，可直接在新的 K8S 集群上重建同一套可观测中心。
 
 - 导出时间：2026-11-07

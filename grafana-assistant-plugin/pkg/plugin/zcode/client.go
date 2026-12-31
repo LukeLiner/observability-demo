@@ -15,8 +15,8 @@ import (
 
 // Client drives a single ZCode CLI "agent-server" process over stdio NDJSON.
 type Client struct {
-	cmd    *exec.Cmd // nil for in-memory (test) clients
-	stdin  io.Writer
+	cmd   *exec.Cmd // nil for in-memory (test) clients
+	stdin io.Writer
 
 	writeMu sync.Mutex
 
@@ -29,10 +29,11 @@ type Client struct {
 
 	closeOnce sync.Once
 	done      chan struct{}
+	stop      chan struct{}
 
 	// stderrPath is the temp file capturing the child's stderr. Kept separate
-	// from stdout so protocol frames stay clean, and retained so startup/crash
-	// diagnostics remain inspectable after the process exits.
+	// from stdout so protocol frames stay clean. Startup/crash
+	// diagnostics remain inspectable until Close.
 	stderrPath string
 }
 
@@ -82,6 +83,7 @@ func Start(ctx context.Context, opts StartOptions) (*Client, error) {
 		return nil, fmt.Errorf("zcode start: %w", err)
 	}
 
+	_ = stderrFile.Close() // the child now owns its copy
 	c := newClient(stdin, stdout)
 	c.cmd = cmd
 	c.stderrPath = stderrPath
@@ -95,6 +97,7 @@ func newClient(stdin io.Writer, stdout io.Reader) *Client {
 		pending:       make(map[string]chan *Message),
 		notifications: make(chan *Message, 256),
 		done:          make(chan struct{}),
+		stop:          make(chan struct{}),
 	}
 	go c.readLoop(stdout)
 	return c
@@ -104,6 +107,7 @@ func newClient(stdin io.Writer, stdout io.Reader) *Client {
 // requests and notifications to the notifications channel.
 func (c *Client) readLoop(r io.Reader) {
 	defer close(c.done)
+	defer close(c.notifications)
 	reader := bufio.NewReaderSize(r, 64*1024)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -148,8 +152,9 @@ func (c *Client) dispatch(msg *Message) {
 	if msg.Method != "" {
 		select {
 		case c.notifications <- msg:
-		default:
-			// Drop if the consumer is not draining; keeps the reader from blocking.
+		case <-c.stop:
+			// Backpressure preserves turn.completed/failed even on a slow SSE
+			// connection. Close unblocks the reader if the consumer exits.
 		}
 	}
 }
@@ -271,15 +276,17 @@ func (c *Client) Notifications() <-chan *Message {
 
 // Close terminates the child process (if any) and releases resources.
 func (c *Client) Close() error {
-	if c.cmd == nil {
-		return nil
-	}
 	var err error
 	c.closeOnce.Do(func() {
+		close(c.stop)
+		if c.cmd == nil {
+			return
+		}
 		if c.cmd.Process != nil {
 			_ = c.cmd.Process.Kill()
 		}
 		err = c.cmd.Wait()
+		_ = os.Remove(c.stderrPath)
 	})
 	return err
 }

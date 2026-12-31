@@ -275,6 +275,16 @@ kubectl -n observability patch deployment grafana --patch-file 02-grafana-deploy
 | 7 | `api/chat` 卡满 300s 超时（根因① SQLite） | zcode 启动即崩：`Failed to open SQLite session database at /usr/share/grafana/.zcode/cli/db/db.sqlite`。`getDefaultSessionDbPath()` 只读 `os.homedir()`（$HOME），不读 `ZCODE_HOME`/`ZCODE_DATA_BASE_DIR`；插件后端以 grafana 用户运行，HOME=`/usr/share/grafana` 只读 | `buildCLIEnv` 重定向 `HOME=/tmp/zcode-home`（`chat.go` 新增 `replaceEnv` 去重） |
 | 8 | `api/chat` 卡满 300s 超时（根因② 权限 mode） | `mode: "auto"` 在 ZCode 权限服务里是 `reserved but not implemented` → `session/create` 后对所有工具调用 deny | 默认与 provisioning 全部改为 `mode: "yolo"`（无人值守全自动放行） |
 
+#### 阶段 3 续：Grafana 13.4.0 升级 + gcx 接入新坑（2026-12-29）
+
+| # | 问题 | 根因 | 修复 |
+|---|---|---|---|
+| 9 | 升级 13.4.0 后 node 启动即失败（stock MCP、agent 全挂） | 13.4.0 镜像不再自带 `libgcc_s.so.1`（11.4.0 有），musl node 动态依赖它 | Makefile `zcode-runtime` 目标随 `libstdc++.so.6` 一起从 Alpine v3.20 提取 `libgcc_s.so.1` 入运行时目录 |
+| 10 | gcx Viewer 令牌拿不到 / MCP 子进程 `dirname: not found` | **Grafana 13 只给插件后端 ~10 个受控环境变量，无 PATH**：`os.Getenv` 方案失效、子进程 shell 找不到外部命令 | 令牌改走 `secureJsonData.gcxToken`（Secret → 容器 env → provisioning 占位符 → gRPC 解密）；`buildCLIEnv` 补 PATH；wrapper 改 `${0%/*}` 解析目录 |
+| 11 | stdio 型 MCP（stock/gcx）握手永远 `connecting`，工具注册不上 | zcode 0.16.9 用官方 MCP stdio 传输（**换行分隔 JSON**），旧包装是 Content-Length 分帧 | 两个 `*-mcp.cjs` 传输层按首条入站字节自动识别分帧，出站跟随；修复后 3 个服务全 connected（93 工具） |
+| 12 | 对话拉起 agent 后 grafana 容器 OOMKilled（exit 137）CrashLoop | 13.4 基础内存更高，384Mi 限额不够 | grafana 容器内存 384Mi → 768Mi（`lgtm/40-grafana/deployment-grafana.yaml` 同步修改） |
+| 13 | 拷贝插件后 Grafana `plugin not installed` CrashLoop | Git Bash 的 `tar` 打包/解包丢失可执行位，插件二进制不可执行 | 拷贝进 PVC 后显式 `chmod +x`（tar 管道方式不保留权限） |
+
 ### 阶段 4：填 DeepSeek Key + 重启
 - `00` 里 `PROVIDER_API_KEY` 填入真实 key → `apply` → `rollout restart deployment/grafana`
 

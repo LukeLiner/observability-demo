@@ -35,6 +35,11 @@ func writeProviderConfig(settings AppSettings, model string) (builtinPath, perso
 		return "", "", fmt.Errorf("create provider config dir: %w", err)
 	}
 
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	provider := settings.Provider
 	providerID, model := resolveProviderModel(settings, model)
 
@@ -94,10 +99,10 @@ func builtinProviderConfig() map[string]any {
 				"providerRules": []any{},
 			},
 			"modelConfigRules": map[string]any{
-				"modelRules":               []any{},
-				"modelApiRules":            []any{},
-				"providerSiteRules":        []any{},
-				"templateModelRules":       []any{},
+				"modelRules":                []any{},
+				"modelApiRules":             []any{},
+				"providerSiteRules":         []any{},
+				"templateModelRules":        []any{},
 				"builtinProviderModelRules": []any{},
 			},
 		},
@@ -151,8 +156,8 @@ func personalProviderConfig(providerID, model string, provider llm.ProviderConfi
 							// model to run (the previous 300s-timeout root cause).
 							"enabled": true,
 							"properties": map[string]any{
-								"requiresMfjsToolSchema":        false,
-								"contextWindow":                 128000,
+								"requiresMfjsToolSchema": false,
+								"contextWindow":          128000,
 								"inputFormat": map[string]any{
 									"supportsText":  true,
 									"supportsImage": false,
@@ -163,9 +168,9 @@ func personalProviderConfig(providerID, model string, provider llm.ProviderConfi
 								"outputFormat": map[string]any{
 									"supportsText": true,
 								},
-								"supportsToolCall":             true,
-								"supportsJsonSchemaOutput":     true,
-								"supportsNativeWebSearch":      false,
+								"supportsToolCall":              true,
+								"supportsJsonSchemaOutput":      true,
+								"supportsNativeWebSearch":       false,
 								"supportsMidConversationSystem": false,
 							},
 							"optionSpecs": map[string]any{

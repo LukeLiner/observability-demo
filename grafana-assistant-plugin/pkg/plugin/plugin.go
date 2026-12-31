@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"strings"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
@@ -49,6 +50,8 @@ func (p *Plugin) route(ctx context.Context, req *backend.CallResourceRequest, se
 		return sendJSON(sender, 200, map[string]any{"status": "ok"})
 	case path == "api/config" || path == "config":
 		return p.handleConfig(sender, settings)
+	case strings.HasPrefix(path, "api/artifacts/"):
+		return downloadArtifact(req, sender, settings, strings.TrimPrefix(path, "api/artifacts/"))
 	case path == "api/chat/stream" || path == "chat/stream":
 		return p.handleChatStream(ctx, req, sender, settings)
 	case path == "api/chat" || path == "chat":

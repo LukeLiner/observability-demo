@@ -10,6 +10,7 @@ import {
   IconButton,
   Input,
   Select,
+  Switch,
   Tab,
   TabContent,
   TabsBar,
@@ -113,12 +114,17 @@ export const AppConfig: React.FC<PluginConfigPageProps<AppPluginMeta>> = ({ plug
   const [tab, setTab] = useState<TabKey>('model');
   const [zcodeCliPath, setZcodeCliPath] = useState(jsonData.zcodeCliPath ?? 'zcode');
   const [workspacePath, setWorkspacePath] = useState(jsonData.workspacePath ?? '');
+  const [agentTimeoutSeconds, setTimeoutSeconds] = useState(jsonData.agentTimeoutSeconds ?? 1800);
+  const [agentIdleTimeoutSeconds, setIdleSeconds] = useState(jsonData.agentIdleTimeoutSeconds ?? 180);
+  const [runtimeOptions, setRuntimeOptions] = useState<Record<string, unknown>>({});
   const [mode, setMode] = useState(jsonData.mode ?? 'yolo');
   const [provider, setProvider] = useState(jsonData.provider?.provider ?? 'glm');
   const [baseUrl, setBaseUrl] = useState(jsonData.provider?.baseUrl ?? '');
   const [model, setModel] = useState(jsonData.model ?? jsonData.provider?.model ?? '');
   const [apiKey, setApiKey] = useState('');
   const [grafanaToken, setGrafanaToken] = useState('');
+  const [grafanaMcpEnabled, setGrafanaMcpEnabled] = useState<boolean>(true);
+  const [gcxEnabled, setGcxEnabled] = useState<boolean>(false);
   const [mcpServers, setMcpServers] = useState<MCPServerDraft[]>(() => {
     const drafts = deserializeMCPServers(jsonData.mcpServers);
     return drafts.length ? drafts : [emptyMCPServer()];
@@ -139,7 +145,7 @@ export const AppConfig: React.FC<PluginConfigPageProps<AppPluginMeta>> = ({ plug
 
   useEffect(() => {
     setSaved(false);
-  }, [zcodeCliPath, workspacePath, mode, provider, baseUrl, model, apiKey, grafanaToken, mcpServers, skills]);
+  }, [zcodeCliPath, workspacePath, agentTimeoutSeconds, agentIdleTimeoutSeconds, mode, provider, baseUrl, model, apiKey, grafanaToken, grafanaMcpEnabled, gcxEnabled, mcpServers, skills]);
 
   // Grafana 前端配置页的 plugin.meta.jsonData 通常是空的（provisioning 注入的
   // jsonData 不会出现在前端 boot 数据的 settings.apps 里），因此用后端 /api/config
@@ -153,10 +159,16 @@ export const AppConfig: React.FC<PluginConfigPageProps<AppPluginMeta>> = ({ plug
         }
         setZcodeCliPath(cfg.zcodeCliPath || 'zcode');
         setWorkspacePath(cfg.workspacePath || '');
+        setTimeoutSeconds(cfg.agentTimeoutSeconds || 1800);
+        setIdleSeconds(cfg.agentIdleTimeoutSeconds || 180);
+        const { gcxPath, gcxOrgId, gcxAllowlist, zcodeArgs } = cfg;
+        setRuntimeOptions({ gcxPath, gcxOrgId, gcxAllowlist, zcodeArgs });
         setMode(cfg.mode || 'yolo');
         setProvider(cfg.provider?.provider || 'glm');
         setBaseUrl(cfg.provider?.baseUrl || '');
         setModel(cfg.model || cfg.provider?.model || '');
+        setGrafanaMcpEnabled(cfg.grafanaMcpEnabled ?? true);
+        setGcxEnabled(cfg.gcxEnabled ?? false);
         const drafts = deserializeMCPServers(cfg.mcpServers);
         setMcpServers(drafts.length ? drafts : [emptyMCPServer()]);
         setSkills(
@@ -183,14 +195,23 @@ export const AppConfig: React.FC<PluginConfigPageProps<AppPluginMeta>> = ({ plug
   const removeSkill = (idx: number) => setSkills((prev) => prev.filter((_, i) => i !== idx));
 
   const onSave = async () => {
+    if (![agentTimeoutSeconds, agentIdleTimeoutSeconds].every((value) => Number.isInteger(value) && value > 0)) {
+      setError('超时秒数必须是正整数');
+      return;
+    }
     setSaving(true);
     setError(null);
     const jsonDataPayload = {
       zcodeCliPath,
       workspacePath,
+      ...runtimeOptions,
+      agentTimeoutSeconds,
+      agentIdleTimeoutSeconds,
       mode,
       model,
       provider: { provider, baseUrl, model },
+      grafanaMcpEnabled,
+      gcxEnabled,
       mcpServers: serializeMCPServers(mcpServers),
       skills: skills
         .filter((s) => s.name.trim() && s.instructions.trim())
@@ -255,8 +276,14 @@ export const AppConfig: React.FC<PluginConfigPageProps<AppPluginMeta>> = ({ plug
               <Field label="ZCode CLI 路径" description="zcode 可执行文件路径（默认在 PATH 上）">
                 <Input value={zcodeCliPath} onChange={(e) => setZcodeCliPath(e.currentTarget.value)} />
               </Field>
-              <Field label="Agent 工作目录" description="ZCode agent 运行的工作区目录（可留空，默认临时目录）">
+              <Field label="Agent 工作目录" description="文件保存在工作区的 output 子目录。留空使用临时目录，持久化请挂载可写卷。">
                 <Input value={workspacePath} onChange={(e) => setWorkspacePath(e.currentTarget.value)} placeholder="/tmp/zcode-workspace" />
+              </Field>
+              <Field label="整轮时限（秒）" description="包括模型生成、工具调用和重试在内的总时长上限">
+                <Input type="number" min={1} value={agentTimeoutSeconds} onChange={(e) => setTimeoutSeconds(Number(e.currentTarget.value))} />
+              </Field>
+              <Field label="无进展时限（秒）" description="模型或工具有新进展时重新计时，连接心跳不计入进展">
+                <Input type="number" min={1} value={agentIdleTimeoutSeconds} onChange={(e) => setIdleSeconds(Number(e.currentTarget.value))} />
               </Field>
               <Field label="协作模式">
                 <Select options={MODES} value={mode} onChange={(v) => setMode(v.value ?? 'yolo')} width="auto" />
@@ -282,6 +309,24 @@ export const AppConfig: React.FC<PluginConfigPageProps<AppPluginMeta>> = ({ plug
 
         {tab === 'mcp' && (
           <>
+            <FieldSet label="MCP 服务开关">
+              <Field
+                label="Grafana MCP（官方 mcp-grafana sidecar）"
+                description="关闭后 agent 会话不再注册 grafana MCP 服务；重新开启会自动补回默认 SSE 条目"
+              >
+                <Switch
+                  value={grafanaMcpEnabled}
+                  onChange={(e) => setGrafanaMcpEnabled(e.currentTarget.checked)}
+                />
+              </Field>
+              <Field
+                label="gcx（Grafana 官方 CLI，只读）"
+                description="开启后注册只读的 gcx stdio MCP 服务（gcx_api / gcx_run / gcx_help）"
+              >
+                <Switch value={gcxEnabled} onChange={(e) => setGcxEnabled(e.currentTarget.checked)} />
+              </Field>
+            </FieldSet>
+
             <FieldSet label="Grafana 凭据">
               <Field label="Grafana Service Account Token" description={hasGrafanaToken ? '已配置。输入新值可覆盖，留空保持不变。' : '若配置了名为 grafana 的 MCP server，此 token 自动注入为 GRAFANA_SERVICE_ACCOUNT_TOKEN'}>
                 <Input type="password" value={grafanaToken} onChange={(e) => setGrafanaToken(e.currentTarget.value)} placeholder="glsa_..." />

@@ -149,3 +149,49 @@ func TestMCPConfigShape(t *testing.T) {
 		t.Fatalf("env entry shape wrong: %+v", entry)
 	}
 }
+
+func TestBurstKeepsTerminalAndClosesOnEOF(t *testing.T) {
+	r, w := io.Pipe()
+	cli := newClient(io.Discard, r)
+	defer cli.Close()
+	go func() {
+		defer w.Close()
+		out := bufio.NewWriter(w)
+		for i := 0; i < 600; i++ {
+			notify(out, map[string]any{"type": EventPartDelta})
+		}
+		notify(out, map[string]any{"type": EventTurnCompleted})
+	}()
+	// Let the reader saturate the buffer before consuming.
+	limit := time.After(3 * time.Second)
+	for len(cli.notifications) < cap(cli.notifications) {
+		select {
+		case <-limit:
+			t.Fatal("buffer did not fill")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	for i := 0; i <= 601; i++ {
+		select {
+		case msg, ok := <-cli.Notifications():
+			if i == 601 {
+				if ok {
+					t.Fatal("expected EOF")
+				}
+				return
+			}
+			if !ok {
+				t.Fatalf("dropped event %d", i)
+			}
+			if i == 600 {
+				var ev SessionEvent
+				if json.Unmarshal(msg.Params, &ev) != nil || ev.Type != EventTurnCompleted {
+					t.Fatal("lost terminal event")
+				}
+			}
+		case <-limit:
+			t.Fatal("blocked after child exit")
+		}
+	}
+}

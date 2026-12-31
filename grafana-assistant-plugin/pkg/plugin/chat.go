@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -27,20 +28,22 @@ type HistoryMessage struct {
 
 // chatRequest is the JSON body for POST /api/chat.
 type chatRequest struct {
-	Prompt    string           `json:"prompt"`
-	SessionID string           `json:"sessionId,omitempty"`
-	Model     string           `json:"model,omitempty"`
-	Mode      string           `json:"mode,omitempty"`
-	History   []HistoryMessage `json:"history,omitempty"`
+	SaveMarkdown bool             `json:"saveMarkdown,omitempty"`
+	Prompt       string           `json:"prompt"`
+	SessionID    string           `json:"sessionId,omitempty"`
+	Model        string           `json:"model,omitempty"`
+	Mode         string           `json:"mode,omitempty"`
+	History      []HistoryMessage `json:"history,omitempty"`
 }
 
 // chatResponse is the JSON body returned by POST /api/chat.
 type chatResponse struct {
-	SessionID string            `json:"sessionId"`
-	Response  string            `json:"response"`
-	ToolCalls []zcode.ToolCall  `json:"toolCalls"`
-	Error     string            `json:"error,omitempty"`
-	Duration  int64             `json:"durationMs,omitempty"`
+	Artifacts []artifact       `json:"artifacts,omitempty"`
+	SessionID string           `json:"sessionId"`
+	Response  string           `json:"response"`
+	ToolCalls []zcode.ToolCall `json:"toolCalls"`
+	Error     string           `json:"error,omitempty"`
+	Duration  int64            `json:"durationMs,omitempty"`
 }
 
 // handleChat executes a single agent turn against the ZCode agent, with the
@@ -54,30 +57,9 @@ func (p *Plugin) handleChat(ctx context.Context, req *backend.CallResourceReques
 		return sendJSON(sender, http.StatusBadRequest, map[string]any{"error": "prompt is required"})
 	}
 
-	mode := body.Mode
-	if mode == "" {
-		mode = settings.Mode
-	}
-	model := body.Model
-	if model == "" {
-		model = settings.Model
-	}
-
-	timeout := time.Duration(settings.AgentTimeoutSeconds) * time.Second
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	result, err := p.runAgentTurn(runCtx, settings, model, mode, body.Prompt, body.History)
+	resp, err := p.runAgentTurn(ctx, settings, req.PluginContext, body, nil)
 	if err != nil {
-		return sendJSON(sender, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-	}
-
-	resp := chatResponse{
-		SessionID: result.SessionID,
-		Response:  result.Response,
-		ToolCalls: result.ToolCalls,
-		Error:     result.Error,
-		Duration:  result.Duration,
+		return sendJSON(sender, 500, map[string]any{"error": err.Error()})
 	}
 	return sendJSON(sender, http.StatusOK, resp)
 }
@@ -99,17 +81,7 @@ func (p *Plugin) handleChatStream(ctx context.Context, req *backend.CallResource
 		return sendJSON(sender, http.StatusBadRequest, map[string]any{"error": "prompt is required"})
 	}
 
-	mode := body.Mode
-	if mode == "" {
-		mode = settings.Mode
-	}
-	model := body.Model
-	if model == "" {
-		model = settings.Model
-	}
-
-	timeout := time.Duration(settings.AgentTimeoutSeconds) * time.Second
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	// sender.Send is not safe for concurrent use, and the heartbeat goroutine
@@ -134,13 +106,14 @@ func (p *Plugin) handleChatStream(ctx context.Context, req *backend.CallResource
 		return err
 	}
 
-	emit := func(ev zcode.StreamEvent) {
+	emit := func(ev any) {
 		data, merr := json.Marshal(ev)
 		if merr != nil {
 			return
 		}
 		frame := fmt.Sprintf("data: %s\n\n", data)
 		if serr := send(&backend.CallResourceResponse{Status: http.StatusOK, Body: []byte(frame)}); serr != nil {
+			cancel()
 			debugLogf("stream send error: %v", serr)
 		}
 	}
@@ -161,6 +134,7 @@ func (p *Plugin) handleChatStream(ctx context.Context, req *backend.CallResource
 				return
 			case <-ticker.C:
 				if serr := send(&backend.CallResourceResponse{Status: http.StatusOK, Body: []byte(": ping\n\n")}); serr != nil {
+					cancel()
 					debugLogf("stream heartbeat error: %v", serr)
 					return
 				}
@@ -172,149 +146,151 @@ func (p *Plugin) handleChatStream(ctx context.Context, req *backend.CallResource
 		<-heartbeatDone
 	}()
 
-	if err := p.runAgentTurnStream(runCtx, settings, model, mode, body.Prompt, body.History, emit); err != nil {
-		if runCtx.Err() == context.DeadlineExceeded || ctx.Err() == context.DeadlineExceeded {
-			emit(zcode.StreamEvent{Type: "error", Error: "agent turn timed out"})
-		} else {
-			emit(zcode.StreamEvent{Type: "error", Error: err.Error()})
+	resp, err := p.runAgentTurn(runCtx, settings, req.PluginContext, body, func(ev zcode.StreamEvent) {
+		if ev.Type != "done" && ev.Type != "error" {
+			emit(ev)
+		}
+	})
+	if err != nil {
+		emit(zcode.StreamEvent{Type: "error", Error: err.Error()})
+		return nil
+	}
+	kind := "done"
+	if resp.Error != "" {
+		kind = "error"
+	}
+	emit(struct {
+		zcode.StreamEvent
+		Artifacts []artifact `json:"artifacts,omitempty"`
+	}{zcode.StreamEvent{Type: kind, Response: resp.Response, Duration: resp.Duration, Error: resp.Error}, resp.Artifacts})
+	return nil
+}
+
+var errAgentIdle = errors.New("agent idle timeout")
+
+// SSE heartbeats do not count as progress. A separate hard deadline prevents
+// infinite tool loops even if the agent keeps sending progress.
+func watchProgress(ctx context.Context, idle time.Duration) (context.Context, func(), context.CancelFunc) {
+	run, cancel := context.WithCancelCause(ctx)
+	progress := make(chan struct{}, 1)
+	go func() {
+		timer := time.NewTimer(idle)
+		defer timer.Stop()
+		for {
+			select {
+			case <-run.Done():
+				return
+			case <-timer.C:
+				cancel(errAgentIdle)
+				return
+			case <-progress:
+				timer.Reset(idle)
+			}
+		}
+	}()
+	return run, func() {
+		select {
+		case progress <- struct{}{}:
+		default:
+		}
+	}, func() { cancel(nil) }
+}
+
+func (p *Plugin) runAgentTurn(ctx context.Context, settings AppSettings, pc backend.PluginContext, body chatRequest, emit func(zcode.StreamEvent)) (resp chatResponse, err error) {
+	mode, model := body.Mode, body.Model
+	if mode == "" {
+		mode = settings.Mode
+	}
+	if model == "" {
+		model = settings.Model
+	}
+	hard, stop := context.WithTimeout(ctx, time.Duration(settings.AgentTimeoutSeconds)*time.Second)
+	defer stop()
+	run, progress, cancel := watchProgress(hard, time.Duration(settings.AgentIdleTimeoutSeconds)*time.Second)
+	defer cancel()
+	stage := "启动 ZCode"
+	defer func() {
+		if err == nil {
+			return
+		}
+		switch {
+		case errors.Is(context.Cause(run), errAgentIdle):
+			err = fmt.Errorf("%s时连续 %d 秒无进展，请检查模型连接、额度和工具响应（agentIdleTimeoutSeconds）", stage, settings.AgentIdleTimeoutSeconds)
+		case ctx.Err() != nil:
+			err = ctx.Err()
+		case errors.Is(hard.Err(), context.DeadlineExceeded):
+			err = fmt.Errorf("本轮已达到 %d 秒上限（%s），请缩小查询范围或调整 agentTimeoutSeconds", settings.AgentTimeoutSeconds, stage)
+		}
+		debugLogf("turn failed: stage=%s cause=%v", stage, context.Cause(run))
+	}()
+	workspace := workspacePath(settings)
+	if !filepath.IsAbs(workspace) {
+		return resp, fmt.Errorf("workspacePath 必须为绝对路径")
+	}
+	if err := os.MkdirAll(workspace, 0700); err != nil {
+		return resp, fmt.Errorf("无法创建工作目录: %w", err)
+	}
+	output, outputErr := newOutput(settings, pc)
+	if outputErr != nil && (body.SaveMarkdown || output.owner != "") {
+		return resp, fmt.Errorf("无法创建 output 目录: %w", outputErr)
+	}
+	if outputErr == nil {
+		defer func() { _ = os.Remove(output.path()) }() // only succeeds for empty directories
+	}
+	env, cleanup, err := buildCLIEnv(settings, model)
+	if err != nil {
+		return resp, err
+	}
+	defer cleanup()
+	prompt := buildPrompt(body.Prompt, body.History)
+	if outputErr == nil {
+		env = replaceEnv(env, "ZCODE_OUTPUT_DIR", output.path())
+		prompt = fmt.Sprintf("文件交付规则：仅在用户要求生成或导出文件时，将最终文件直接写入已创建的目录 %s，不要建子目录，不要输出本地链接。插件会自动提供下载。不要写入凭据。\n%s", output.path(), prompt)
+	}
+	if settings.GcxEnabled {
+		prompt = "使用 gcx 时，列出看板优先用 gcx_api /api/search?type=dash-db 或 dashboards list --jq '[.items[] | {uid:.metadata.name,title:.spec.title}]'。先过滤再返回，避免重复调用；参数不确定先用 gcx_help，相同错误不要反复重试。\n" + prompt
+	}
+	cli, err := zcode.Start(run, zcode.StartOptions{CmdPath: settings.ZCodeCLIPath, Args: settings.ZCodeArgs, Env: env, Dir: workspace})
+	if err != nil {
+		return resp, err
+	}
+	defer cli.Close()
+	stage = "创建会话"
+	providerID, modelID := resolveProviderModel(settings, model)
+	sess, err := cli.CreateSession(run, zcode.SessionCreateParams{
+		Workspace:    zcode.WorkspaceRef{WorkspacePath: workspace, WorkspaceKey: workspace},
+		Mode:         mode,
+		Model:        &zcode.ModelSelection{ProviderID: providerID, ModelID: modelID, Options: &zcode.ModelSelectionOptions{ReasoningLevel: "disabled"}},
+		ThoughtLevel: "disabled",
+		MCPServers:   toZCodeMCPServers(settings.MCPServers),
+	})
+	if err != nil {
+		return resp, err
+	}
+	debugLogf("CreateSession ok: sessionId=%q model=%s gcx=%t", sess.SessionID, modelID, settings.GcxEnabled)
+	stage = "等待模型或工具"
+	progress()
+	sess.OnProgress = progress
+	res, err := sess.RunTurnWithEvents(run, prompt, emit)
+	if err != nil {
+		return resp, err
+	}
+	resp = chatResponse{SessionID: sess.SessionID, Response: res.Response, ToolCalls: res.ToolCalls, Error: res.Error, Duration: res.Duration}
+	if strings.Contains(resp.Error, "余额不足") || strings.Contains(resp.Error, "无可用资源包") {
+		resp.Error = "模型服务额度不足，请检查所选模型的余额或资源包。"
+	}
+	if resp.Error == "" && outputErr == nil {
+		var md string
+		if body.SaveMarkdown {
+			md = resp.Response
+		}
+		resp.Artifacts, err = output.collect(md)
+		if err != nil {
+			resp.Error = "回答已生成，读取 output 产物失败：" + err.Error()
 		}
 	}
-	return nil
-}
-
-// runAgentTurn spawns the ZCode CLI, creates a session with the configured MCP
-// servers, and runs one turn.
-func (p *Plugin) runAgentTurn(ctx context.Context, settings AppSettings, model, mode, prompt string, history []HistoryMessage) (*turnOutcome, error) {
-	workspace := settings.WorkspacePath
-	if workspace == "" {
-		workspace = os.TempDir()
-	}
-	debugLogf("runAgentTurn start: cmd=%q model=%q mode=%q workspace=%q", settings.ZCodeCLIPath, model, mode, workspace)
-
-	env, err := buildCLIEnv(settings, model)
-	if err != nil {
-		return nil, err
-	}
-	cli, err := zcode.Start(ctx, zcode.StartOptions{
-		CmdPath: settings.ZCodeCLIPath,
-		Args:    settings.ZCodeArgs,
-		Env:     env,
-		Dir:     workspace,
-	})
-	if err != nil {
-		debugLogf("zcode.Start error: %v", err)
-		return nil, err
-	}
-	defer cli.Close()
-	debugLogf("zcode.Start ok")
-
-	providerID, modelID := resolveProviderModel(settings, model)
-	debugLogf("resolved provider=%q model=%q historyLen=%d", providerID, modelID, len(history))
-	createParams := zcode.SessionCreateParams{
-		Workspace: zcode.WorkspaceRef{
-			WorkspacePath: workspace,
-			WorkspaceKey:  workspace,
-		},
-		Mode:            mode,
-		Model: &zcode.ModelSelection{
-			ProviderID: providerID,
-			ModelID:    modelID,
-			Options:    &zcode.ModelSelectionOptions{ReasoningLevel: "disabled"},
-		},
-		ThoughtLevel:    "disabled",
-		MCPServers:      toZCodeMCPServers(settings.MCPServers),
-	}
-	if raw, merr := json.Marshal(createParams); merr == nil {
-		debugLogf("CreateSession params: %s", string(raw))
-	}
-	sess, err := cli.CreateSession(ctx, createParams)
-	if err != nil {
-		debugLogf("CreateSession error: %v", err)
-		return nil, err
-	}
-	debugLogf("CreateSession ok: sessionId=%q", sess.SessionID)
-
-	prompt = buildPrompt(prompt, history)
-	res, err := sess.RunTurn(ctx, prompt)
-	if err != nil {
-		debugLogf("RunTurn error: %v stderr=%s", err, cli.Stderr())
-		return nil, err
-	}
-	debugLogf("RunTurn ok: response=%q error=%q duration=%dms stderr=%s", res.Response, res.Error, res.Duration, cli.Stderr())
-
-	return &turnOutcome{
-		SessionID: sess.SessionID,
-		Response:  res.Response,
-		ToolCalls: res.ToolCalls,
-		Error:     res.Error,
-		Duration:  res.Duration,
-	}, nil
-}
-
-// runAgentTurnStream is like runAgentTurn but emits streaming events via emit as
-// the turn progresses instead of aggregating them into a single result.
-func (p *Plugin) runAgentTurnStream(ctx context.Context, settings AppSettings, model, mode, prompt string, history []HistoryMessage, emit func(zcode.StreamEvent)) error {
-	workspace := settings.WorkspacePath
-	if workspace == "" {
-		workspace = os.TempDir()
-	}
-	debugLogf("runAgentTurnStream start: cmd=%q model=%q mode=%q workspace=%q", settings.ZCodeCLIPath, model, mode, workspace)
-
-	env, err := buildCLIEnv(settings, model)
-	if err != nil {
-		return err
-	}
-	cli, err := zcode.Start(ctx, zcode.StartOptions{
-		CmdPath: settings.ZCodeCLIPath,
-		Args:    settings.ZCodeArgs,
-		Env:     env,
-		Dir:     workspace,
-	})
-	if err != nil {
-		debugLogf("zcode.Start error: %v", err)
-		return err
-	}
-	defer cli.Close()
-	debugLogf("zcode.Start ok")
-
-	providerID, modelID := resolveProviderModel(settings, model)
-	sess, err := cli.CreateSession(ctx, zcode.SessionCreateParams{
-		Workspace: zcode.WorkspaceRef{
-			WorkspacePath: workspace,
-			WorkspaceKey:  workspace,
-		},
-		Mode:            mode,
-		Model: &zcode.ModelSelection{
-			ProviderID: providerID,
-			ModelID:    modelID,
-			Options:    &zcode.ModelSelectionOptions{ReasoningLevel: "disabled"},
-		},
-		ThoughtLevel:    "disabled",
-		MCPServers:      toZCodeMCPServers(settings.MCPServers),
-	})
-	if err != nil {
-		debugLogf("CreateSession error: %v", err)
-		return err
-	}
-	debugLogf("CreateSession ok: sessionId=%q", sess.SessionID)
-
-	prompt = buildPrompt(prompt, history)
-	debugLogf("buildPrompt: historyLen=%d -> promptChars=%d", len(history), len(prompt))
-	if err := sess.RunTurnStream(ctx, prompt, emit); err != nil {
-		debugLogf("RunTurnStream error: %v", err)
-		return err
-	}
-	debugLogf("RunTurnStream ok")
-	return nil
-}
-
-// turnOutcome is the internal result of a turn.
-type turnOutcome struct {
-	SessionID string
-	Response  string
-	ToolCalls []zcode.ToolCall
-	Error     string
-	Duration  int64
+	debugLogf("turn finished: sessionId=%q duration=%dms tools=%d files=%d failed=%t", sess.SessionID, res.Duration, len(res.ToolCalls), len(resp.Artifacts), resp.Error != "")
+	return resp, nil
 }
 
 // buildPrompt prepends the prior conversation turns as a transcript so a fresh
@@ -395,32 +371,59 @@ func toZCodeMCPServers(servers []mcp.Server) []zcode.MCPServer {
 // ZCode resolves its LLM backend from provider config FILES (not OPENAI_* env
 // vars), so we materialize a built-in + personal provider config into a temp
 // dir and point the process at them via ZCODE_*_PROVIDER_CONFIG_FILE.
-func buildCLIEnv(settings AppSettings, model string) ([]string, error) {
+func buildCLIEnv(settings AppSettings, model string) ([]string, func(), error) {
 	builtinPath, personalPath, err := writeProviderConfig(settings, model)
 	if err != nil {
-		return nil, fmt.Errorf("generate zcode provider config: %w", err)
+		return nil, nil, fmt.Errorf("generate zcode provider config: %w", err)
 	}
 
 	// ZCode agent-server resolves its SQLite session DB via os.homedir() at
 	// $HOME/.zcode/cli/db/db.sqlite and exits at startup if that path isn't
 	// writable. The plugin backend runs as the grafana user whose HOME
 	// (/usr/share/grafana) is read-only, so redirect HOME to a writable temp dir.
+	cleanup := func() { _ = os.RemoveAll(filepath.Dir(builtinPath)) }
 	homeDir := filepath.Join(os.TempDir(), "zcode-home")
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create zcode home dir: %w", err)
+		cleanup()
+		return nil, nil, fmt.Errorf("create zcode home dir: %w", err)
 	}
 
 	// Materialize user-configured skills into $HOME/.zcode/skills so the
 	// agent-server discovers them at startup (ZCode scans that dir by default).
 	if err := skill.WriteAll(settings.Skills, homeDir); err != nil {
-		return nil, fmt.Errorf("write skills: %w", err)
+		cleanup()
+		return nil, nil, fmt.Errorf("write skills: %w", err)
 	}
 
 	env := replaceEnv(os.Environ(), "HOME", homeDir)
+	// Grafana 13 launches plugin backends with a minimal environment that has
+	// no PATH (verified: the backend process gets ~10 controlled variables).
+	// Without PATH every shell the agent spawns — MCP wrapper scripts, exec
+	// tools — cannot even find dirname. Restore the standard Alpine PATH for
+	// the agent process tree when the plugin process did not inherit one.
+	if os.Getenv("PATH") == "" {
+		env = append(env, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	}
+	// Bound transient network retries independently of the turn timeouts.
+	env = append(env,
+		"ZCODE_MODEL_RETRY_MAX_RETRIES=5",
+		"ZCODE_MODEL_RETRY_MAX_DELAY_MS=15000",
+	)
+	// gcx reads its Grafana connection from the environment. It is also set on
+	// the MCP server entry, and repeated here so the stdio child inherits it
+	// even if the agent does not forward per-server env.
+	if settings.GcxEnabled {
+		env = replaceEnv(env, "GCX_PATH", filepath.Join(filepath.Dir(settings.GcxPath), "gcx"))
+		env = replaceEnv(env, "GRAFANA_SERVER", grafanaLocalURL)
+		env = replaceEnv(env, "GRAFANA_ORG_ID", settings.GcxOrgId)
+		if settings.gcxToken != "" {
+			env = replaceEnv(env, "GRAFANA_TOKEN", settings.gcxToken)
+		}
+	}
 	return append(env,
 		zcodeBuiltinProviderConfigFileEnv+"="+builtinPath,
 		zcodePersonalProviderConfigFileEnv+"="+personalPath,
-	), nil
+	), cleanup, nil
 }
 
 // replaceEnv returns env with any existing entry for key removed and a single

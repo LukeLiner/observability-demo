@@ -66,3 +66,34 @@ func DefaultServers() []Server {
 		GrafanaServer("", ""),
 	}
 }
+
+// GCX server defaults. The wrapper is a stdio MCP server exposing the Grafana
+// CLI (gcx) as read-only tools; see deploy/gcx-mcp.cjs.
+const (
+	GrafanaServerName    = "grafana"
+	GCXServerName        = "gcx"
+	DefaultGCXCommand    = "/var/lib/grafana/zcode/gcx-mcp"
+	DefaultGrafanaSSEURL = "http://localhost:8000/sse"
+)
+
+// GrafanaSSEServer builds the official Grafana MCP server entry wired to the
+// mcp-grafana sidecar over SSE. It is (re-)registered by the grafanaMcpEnabled
+// switch when the server list has no grafana entry.
+func GrafanaSSEServer(url string) Server {
+	return Server{
+		Name: GrafanaServerName,
+		Type: "sse",
+		URL:  url,
+	}
+}
+
+// GCXServer builds the gcx stdio MCP server entry. Connection details
+// (GRAFANA_SERVER / GRAFANA_ORG_ID / GRAFANA_TOKEN / GCX_PATH) are merged in by
+// the plugin settings loader because the token must never appear in plugin JSON.
+func GCXServer(command string) Server {
+	return Server{
+		Name:    GCXServerName,
+		Type:    "stdio",
+		Command: command,
+	}
+}
