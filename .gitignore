@@ -27,6 +27,7 @@ mock-services/image/
 /grafana-assistant-plugin/zcode-runtime/libgcc_s.so.1
 
 # 接入手册中使用的本地凭据和升级前备份
+/grafana-assistant-plugin/deploy/00-mcp-grafana-credentials.yaml
 assistant.env
 /grafana-assistant-plugin/.env
 /grafana-assistant-plugin/.env.local
