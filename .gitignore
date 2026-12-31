@@ -19,6 +19,7 @@ mock-services/image/
 /grafana-assistant-plugin/zcode-grafana-assistant-*.tar.gz
 
 # Makefile 组装的运行时副本，源脚本保留在 deploy/ 下
+/grafana-assistant-plugin/zcode-runtime/node
 /grafana-assistant-plugin/zcode-runtime/gcx
 /grafana-assistant-plugin/zcode-runtime/gcx-mcp
 /grafana-assistant-plugin/zcode-runtime/gcx-mcp.cjs
